@@ -21,6 +21,7 @@ import {
 import { isRouterComment } from "./comment";
 import { notifiesAnyone } from "./mentions";
 import { reportUnmapped } from "./unmapped";
+import { handleApprovedNudges } from "./approved";
 import { handleSchedule } from "./reminders";
 import { reconcileOpenPulls } from "./reconcile";
 import { detectCapabilities } from "./auth";
@@ -264,6 +265,7 @@ async function run(): Promise<void> {
       teamsConfig,
       repoReminders,
     });
+    await handleApprovedNudges(octokit, { owner, repo, inputs, teamsConfig, repoReminders });
     const after = quota && (await readQuota(octokit));
     if (quota && after) {
       core.info(`The scheduled run used about ${quota.remaining - after.remaining} API calls.`);

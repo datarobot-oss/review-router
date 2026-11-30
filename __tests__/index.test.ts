@@ -9,6 +9,7 @@ jest.mock("../src/router");
 jest.mock("../src/config");
 jest.mock("../src/auth");
 jest.mock("../src/reminders");
+jest.mock("../src/approved");
 jest.mock("../src/reconcile");
 jest.mock("../src/ai-review");
 jest.mock("../src/gate/run");
@@ -656,6 +657,8 @@ describe("scheduled runs", () => {
           jest.requireMock<jest.Mocked<typeof import("../src/reconcile")>>("../src/reconcile"),
         reminders:
           jest.requireMock<jest.Mocked<typeof import("../src/reminders")>>("../src/reminders"),
+        approved:
+          jest.requireMock<jest.Mocked<typeof import("../src/approved")>>("../src/approved"),
         router: jest.requireMock<jest.Mocked<typeof import("../src/router")>>("../src/router"),
       };
     } finally {
@@ -713,10 +716,12 @@ describe("scheduled runs", () => {
       gate,
       reconcile,
       reminders,
+      approved,
     } = await runSchedule(octokitWith({ remaining: 900, limit: 5000 }));
     expect(gate.runGate).not.toHaveBeenCalled();
     expect(reconcile.reconcileOpenPulls).not.toHaveBeenCalled();
     expect(reminders.handleSchedule).not.toHaveBeenCalled();
+    expect(approved.handleApprovedNudges).not.toHaveBeenCalled();
     expect(coreMock.warning).toHaveBeenCalledWith(expect.stringContaining("API budget"));
   });
 
@@ -727,6 +732,20 @@ describe("scheduled runs", () => {
     expect(gate.runGate).toHaveBeenCalledTimes(1);
     expect(reconcile.reconcileOpenPulls).toHaveBeenCalledTimes(1);
     expect(reminders.handleSchedule).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the approved PR nudge after the reminders, with the repo reminders block", async () => {
+    const { reminders, approved } = await runSchedule(
+      octokitWith({ remaining: 4000, limit: 5000 }, "reminders:\n  interval_hours: 6\n")
+    );
+    expect(approved.handleApprovedNudges).toHaveBeenCalledTimes(1);
+    expect(approved.handleApprovedNudges).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ repoReminders: { interval_hours: 6 } })
+    );
+    expect(approved.handleApprovedNudges.mock.invocationCallOrder[0]).toBeGreaterThan(
+      reminders.handleSchedule.mock.invocationCallOrder[0]
+    );
   });
 
   it("runs when the budget can't be read", async () => {

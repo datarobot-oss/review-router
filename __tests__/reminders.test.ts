@@ -10,6 +10,9 @@ const mockOctokit = {
       listComments: jest.fn(),
       updateComment: jest.fn(),
     },
+    pulls: {
+      listReviews: jest.fn(),
+    },
   },
   paginate: jest.fn(),
 };
@@ -180,7 +183,8 @@ describe("handleSchedule", () => {
           label: { name: "Ready for Review" },
           created_at: twoDaysAgo,
         },
-      ]);
+      ])
+      .mockResolvedValueOnce([]);
 
     (slack.sendSlackReminder as jest.Mock).mockResolvedValue(undefined);
 
@@ -215,12 +219,17 @@ describe("handleSchedule", () => {
 
     /**
      * One PR that turned ready `sinceStale` after the 24 hour stale mark. `recorded` is the
-     * number of the last reminder stored in its ownership comment, `null` for none, and
-     * `comments` replaces the comments of the PR. Returns the time the PR turned ready.
+     * number of the last reminder stored in its ownership comment, `null` for none, `comments`
+     * replaces the comments of the PR, and `reviews` lists its reviews. Returns the time the PR
+     * turned ready.
      */
     function stalePr(
       sinceStale: number,
-      { recorded = null, comments }: { recorded?: number | null; comments?: object[] } = {}
+      {
+        recorded = null,
+        comments,
+        reviews = [],
+      }: { recorded?: number | null; comments?: object[]; reviews?: object[] } = {}
     ): string {
       const readyAt = new Date(Date.now() - 24 * HOUR - sinceStale).toISOString();
       const withMarker =
@@ -241,6 +250,7 @@ describe("handleSchedule", () => {
         .mockResolvedValueOnce([
           { event: "labeled", label: { name: "Ready for Review" }, created_at: readyAt },
         ])
+        .mockResolvedValueOnce(reviews)
         .mockResolvedValueOnce(comments ?? [withMarker]);
       (slack.sendSlackReminder as jest.Mock).mockResolvedValue(undefined);
       mockOctokit.rest.issues.updateComment.mockResolvedValue(undefined);
@@ -315,6 +325,15 @@ describe("handleSchedule", () => {
       expect(slack.sendSlackReminder).not.toHaveBeenCalled();
     });
 
+    it("records no reminder number while a request for changes stands", async () => {
+      stalePr(6 * HOUR + 30 * MINUTE, {
+        reviews: [{ user: { login: "alice" }, state: "CHANGES_REQUESTED" }],
+      });
+      await run();
+      expect(slack.sendSlackReminder).not.toHaveBeenCalled();
+      expect(mockOctokit.rest.issues.updateComment).not.toHaveBeenCalled();
+    });
+
     it("lets the repo turn reminders off without listing any PR", async () => {
       await run(intervalConfig, { enabled: false });
       expect(mockOctokit.paginate).not.toHaveBeenCalled();
@@ -336,7 +355,8 @@ describe("handleSchedule", () => {
         ])
         .mockResolvedValueOnce([
           { event: "labeled", label: { name: "Ready for Review" }, created_at: readyAt },
-        ]);
+        ])
+        .mockResolvedValueOnce([]);
       (slack.sendSlackReminder as jest.Mock).mockResolvedValue(undefined);
       await run(teamsConfig);
       expect(slack.sendSlackReminder).toHaveBeenCalledTimes(1);
@@ -425,7 +445,8 @@ describe("handleSchedule", () => {
           label: { name: "Ready for Review" },
           created_at: threeDaysAgo,
         },
-      ]);
+      ])
+      .mockResolvedValueOnce([]);
 
     (slack.sendSlackReminder as jest.Mock).mockResolvedValue(undefined);
 
@@ -465,7 +486,7 @@ describe("handleSchedule", () => {
     expect(slack.sendSlackReminder).not.toHaveBeenCalled();
   });
 
-  it("skips PRs with external-contribution label", async () => {
+  it("sends reminder for PRs with external-contribution label", async () => {
     const staleDate = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
 
     mockOctokit.paginate
@@ -485,7 +506,9 @@ describe("handleSchedule", () => {
       ])
       .mockResolvedValueOnce([
         { event: "labeled", label: { name: "Ready for Review" }, created_at: staleDate },
-      ]);
+      ])
+      .mockResolvedValueOnce([]);
+    (slack.sendSlackReminder as jest.Mock).mockResolvedValue(undefined);
 
     await handleSchedule(mockOctokit as any, {
       owner: "org",
@@ -494,7 +517,90 @@ describe("handleSchedule", () => {
       teamsConfig,
     });
 
-    expect(slack.sendSlackReminder).not.toHaveBeenCalled();
+    expect(slack.sendSlackReminder).toHaveBeenCalledWith(
+      "xoxb-slack-token",
+      "C_FRONTEND",
+      expect.objectContaining({ prNumber: 1 })
+    );
+  });
+
+  describe("PRs that wait on their author", () => {
+    const changesRequested = { user: { login: "alice" }, state: "CHANGES_REQUESTED" };
+
+    function stalePr(overrides: object = {}): void {
+      const staleDate = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([
+          {
+            number: 40,
+            pull_request: {},
+            labels: [{ name: "Ready for Review" }, { name: "Needs Review: Frontend" }],
+            html_url: "https://github.com/org/repo/pull/40",
+            title: "Waiting PR",
+            ...overrides,
+          },
+        ])
+        .mockResolvedValueOnce([
+          { event: "labeled", label: { name: "Ready for Review" }, created_at: staleDate },
+        ]);
+      (slack.sendSlackReminder as jest.Mock).mockResolvedValue(undefined);
+    }
+
+    const run = () =>
+      handleSchedule(mockOctokit as any, {
+        owner: "org",
+        repo: "repo",
+        inputs: baseInputs,
+        teamsConfig,
+      });
+
+    it("skips a draft PR", async () => {
+      stalePr({ draft: true });
+
+      await run();
+
+      expect(slack.sendSlackReminder).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a request for changes stands", [changesRequested]],
+      [
+        "the reviewer who requested changes only commented since",
+        [changesRequested, { user: { login: "alice" }, state: "COMMENTED" }],
+      ],
+      [
+        "another reviewer approved but the request for changes stands",
+        [changesRequested, { user: { login: "bob" }, state: "APPROVED" }],
+      ],
+    ])("skips a PR when %s", async (_case, reviews) => {
+      stalePr();
+      mockOctokit.paginate.mockResolvedValueOnce(reviews);
+
+      await run();
+
+      expect(slack.sendSlackReminder).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the reviewer approved later", { user: { login: "alice" }, state: "APPROVED" }],
+      ["the request for changes was dismissed", { user: { login: "alice" }, state: "DISMISSED" }],
+    ])("sends a reminder when %s", async (_case, later) => {
+      stalePr();
+      mockOctokit.paginate.mockResolvedValueOnce([changesRequested, later]);
+
+      await run();
+
+      expect(slack.sendSlackReminder).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends a reminder when the reviews can't be read", async () => {
+      stalePr();
+      mockOctokit.paginate.mockRejectedValueOnce(new Error("API error"));
+
+      await run();
+
+      expect(slack.sendSlackReminder).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("skips non-PR issues", async () => {
@@ -538,7 +644,8 @@ describe("handleSchedule", () => {
           label: { name: "00 - Ready for Review" },
           created_at: twoDaysAgo,
         },
-      ]);
+      ])
+      .mockResolvedValueOnce([]);
 
     (slack.sendSlackReminder as jest.Mock).mockResolvedValue(undefined);
 

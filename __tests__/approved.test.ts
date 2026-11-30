@@ -370,8 +370,27 @@ describe("handleApprovedNudges", () => {
       expect(replies()).toEqual([]);
     });
 
-    it("stops after the third nudge", async () => {
+    it("stops after the third interval once nudges went out", async () => {
       serve(approvedPull(1, 42.5));
+      withRecordedNudge("2026-11-08T17:30:00Z", 2);
+
+      await run(withInterval);
+
+      expect(replies()).toEqual([]);
+    });
+
+    it("sends one nudge for an approval long past the third interval that has none yet", async () => {
+      serve(approvedPull(1, 100));
+
+      await run(withInterval);
+
+      expect(replies()).toHaveLength(2);
+      expect(markers()).toEqual(["<!-- rr:merge-nudge:2026-11-06T08:00:00Z:12 -->"]);
+    });
+
+    it("sends no second nudge for that approval", async () => {
+      serve(approvedPull(1, 106));
+      withRecordedNudge("2026-11-06T02:00:00Z", 12);
 
       await run(withInterval);
 

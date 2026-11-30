@@ -157,7 +157,8 @@ export function nudgeText(mergeState: string, who: string, authorCanMerge: boole
 /**
  * Replies in the Slack threads of approved PRs that wait for a merge. The nudge is due
  * `stale_hours` after the latest approval. With `interval_hours` it repeats at that pace, up to
- * 3 times per approval, and without it one nudge goes out per approval. A PR with no Slack
+ * 3 times per approval, and without it one nudge goes out per approval. An approval that is already
+ * past the third interval when the first nudge runs still gets that one. A PR with no Slack
  * thread gets none. Never throws.
  */
 export async function handleApprovedNudges(octokit: Octokit, ctx: ReminderContext): Promise<void> {
@@ -183,7 +184,6 @@ export async function handleApprovedNudges(octokit: Octokit, ctx: ReminderContex
     const sinceDue = Date.now() - new Date(approval.approvedAt).getTime() - staleMs;
     if (sinceDue < 0) continue;
     const number = reminderNumber(sinceDue, settings.intervalHours) ?? 0;
-    if (number >= MAX_NUDGES) continue;
 
     try {
       await nudge(octokit, client, ctx, pull, approval, number);
@@ -232,7 +232,8 @@ async function nudge(
 
 /**
  * Records the nudge number in the ownership comment of the PR and returns true when that nudge is
- * due. The number is written before the Slack message goes out: a failed write skips the nudge,
+ * due: the first one for an approval always is, and a later one is while its number is above the
+ * recorded one and below the cap. The number is written before the Slack message goes out: a failed write skips the nudge,
  * where the other order would repeat it on every run.
  */
 async function claimNudge(
@@ -249,7 +250,10 @@ async function claimNudge(
       return false;
     }
     const recorded = extractNudgeMarker(comment.body);
-    if (recorded?.approvedAt === approvedAt && recorded.number >= number) {
+    if (
+      recorded?.approvedAt === approvedAt &&
+      (recorded.number >= number || number >= MAX_NUDGES)
+    ) {
       core.debug(`PR #${prNumber}: Merge nudge ${number} already sent, skipping`);
       return false;
     }

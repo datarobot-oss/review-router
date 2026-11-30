@@ -159,7 +159,7 @@ export interface ReviewContext {
   headSha?: string;
 }
 
-async function getSlackRefsWithFallback(
+export async function getSlackRefsWithFallback(
   octokit: Octokit,
   owner: string,
   repo: string,

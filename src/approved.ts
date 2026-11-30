@@ -1,4 +1,14 @@
+import * as core from "@actions/core";
+import { WebClient } from "@slack/web-api";
+import { isRepoMaintainer } from "./auth";
+import { embedNudgeMarker, extractNudgeMarker, findExistingComment } from "./comment";
+import type { ReminderContext } from "./reminders";
+import { formatGitHubUser, getSlackRefsWithFallback } from "./router";
+import { reminderNumber, resolveReminders } from "./schedule";
+import { isSlackMessageMuted, postSlackThreadReply } from "./slack";
 import { Octokit } from "./types";
+
+const HOUR_MS = 60 * 60 * 1000;
 
 export interface PullSnapshot {
   number: number;
@@ -118,4 +128,142 @@ export function approvalOf(
   // GitHub timestamps share one fixed format, so the later one sorts last as text.
   const approvedAt = approvals.map((r) => r.submittedAt).reduce((a, b) => (a > b ? a : b));
   return { approvedAt, approvers: approvals.map((r) => r.login) };
+}
+
+const MAX_NUDGES = 3;
+
+const STATUS_BY_MERGE_STATE: Record<string, string> = {
+  CLEAN: "It is ready to merge.",
+  UNSTABLE: "It is ready to merge.",
+  HAS_HOOKS: "It is ready to merge.",
+  BEHIND: "It is behind its base branch.",
+  DIRTY: "It has conflicts with its base branch.",
+  BLOCKED: "It still needs a required review or check.",
+};
+
+/**
+ * The thread reply for an approved PR, or null while GitHub still computes the merge state.
+ * `who` is the author when they can merge, and the approvers otherwise.
+ */
+export function nudgeText(mergeState: string, who: string, authorCanMerge: boolean): string | null {
+  const status = STATUS_BY_MERGE_STATE[mergeState];
+  if (!status) return null;
+  const lead = authorCanMerge
+    ? `${who}, this PR is approved.`
+    : `${who}, you approved this PR, and its author can't merge it.`;
+  return `${lead} ${status}`;
+}
+
+/**
+ * Replies in the Slack threads of approved PRs that wait for a merge. The nudge is due
+ * `stale_hours` after the latest approval. With `interval_hours` it repeats at that pace, up to
+ * 3 times per approval, and without it one nudge goes out per approval. A PR with no Slack
+ * thread gets none. Never throws.
+ */
+export async function handleApprovedNudges(octokit: Octokit, ctx: ReminderContext): Promise<void> {
+  const settings = resolveReminders(ctx.teamsConfig.reminders, ctx.repoReminders);
+  if (!settings.enabled || !ctx.inputs.slackToken) return;
+
+  let pulls: PullSnapshot[];
+  try {
+    pulls = await fetchOpenPulls(octokit, ctx.owner, ctx.repo);
+  } catch (error) {
+    core.warning(
+      `Failed to list open PRs for merge nudges: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return;
+  }
+
+  const client = new WebClient(ctx.inputs.slackToken);
+  const staleMs = settings.staleHours * HOUR_MS;
+  for (const pull of pulls) {
+    const approval = approvalOf(pull, ctx.inputs.needsReviewPrefix);
+    if (!approval) continue;
+
+    const sinceDue = Date.now() - new Date(approval.approvedAt).getTime() - staleMs;
+    if (sinceDue < 0) continue;
+    const number = reminderNumber(sinceDue, settings.intervalHours) ?? 0;
+    if (number >= MAX_NUDGES) continue;
+
+    try {
+      await nudge(octokit, client, ctx, pull, approval, number);
+    } catch (error) {
+      core.warning(
+        `Failed to nudge PR #${pull.number}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+}
+
+async function nudge(
+  octokit: Octokit,
+  client: WebClient,
+  ctx: ReminderContext,
+  pull: PullSnapshot,
+  approval: { approvedAt: string; approvers: string[] },
+  number: number
+): Promise<void> {
+  const refs = await getSlackRefsWithFallback(octokit, ctx.owner, ctx.repo, pull.number, pull.body);
+  if (refs.length === 0) return;
+
+  const authorCanMerge = await isRepoMaintainer(octokit, ctx.owner, ctx.repo, pull.author);
+  const users = ctx.teamsConfig.users;
+  const who = authorCanMerge
+    ? formatGitHubUser(pull.author, users)
+    : new Intl.ListFormat("en", { type: "conjunction" }).format(
+        approval.approvers.map((login) => formatGitHubUser(login, users))
+      );
+  const text = nudgeText(pull.mergeStateStatus, who, authorCanMerge);
+  if (text === null) return;
+
+  if (!(await claimNudge(octokit, ctx, pull.number, approval.approvedAt, number))) return;
+
+  for (const ref of refs) {
+    try {
+      if (await isSlackMessageMuted(client, ref.channel, ref.ts)) continue;
+      await postSlackThreadReply(client, ref.channel, ref.ts, text);
+    } catch (error) {
+      core.warning(
+        `Failed to post the merge nudge for PR #${pull.number} in ${ref.channel}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+}
+
+/**
+ * Records the nudge number in the ownership comment of the PR and returns true when that nudge is
+ * due. The number is written before the Slack message goes out: a failed write skips the nudge,
+ * where the other order would repeat it on every run.
+ */
+async function claimNudge(
+  octokit: Octokit,
+  ctx: ReminderContext,
+  prNumber: number,
+  approvedAt: string,
+  number: number
+): Promise<boolean> {
+  try {
+    const comment = await findExistingComment(octokit, ctx.owner, ctx.repo, prNumber);
+    if (!comment) {
+      core.info(`PR #${prNumber}: No ownership comment to record the merge nudge in, skipping`);
+      return false;
+    }
+    const recorded = extractNudgeMarker(comment.body);
+    if (recorded?.approvedAt === approvedAt && recorded.number >= number) {
+      core.debug(`PR #${prNumber}: Merge nudge ${number} already sent, skipping`);
+      return false;
+    }
+    await octokit.rest.issues.updateComment({
+      owner: ctx.owner,
+      repo: ctx.repo,
+      comment_id: comment.id,
+      body: embedNudgeMarker(comment.body, approvedAt, number),
+    });
+    return true;
+  } catch (error) {
+    core.warning(
+      `Failed to record the merge nudge for PR #${prNumber}: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return false;
+  }
 }

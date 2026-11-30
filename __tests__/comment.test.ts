@@ -9,8 +9,10 @@ import {
   embedDmCursor,
   removeDmCursor,
   extractReminderMarker,
+  extractNudgeMarker,
   isRouterComment,
   embedReminderMarker,
+  embedNudgeMarker,
   postExternalComment,
   COMMENT_MARKER,
   EXTERNAL_COMMENT_MARKER,
@@ -365,6 +367,39 @@ describe("reminder marker", () => {
     ["a marker with a bad time", "<!-- rr:reminder:yesterday:2 -->"],
   ])("returns null for %s", (_name, body) => {
     expect(extractReminderMarker(body)).toBeNull();
+  });
+});
+
+describe("merge nudge marker", () => {
+  const approvedAt = "2026-11-05T10:00:00Z";
+
+  it("reads back the approval time and number it embeds", () => {
+    const body = embedNudgeMarker("## Code Ownership", approvedAt, 2);
+    expect(extractNudgeMarker(body)).toEqual({ approvedAt, number: 2 });
+  });
+
+  it("replaces the stored marker instead of adding a second one", () => {
+    const first = embedNudgeMarker("body", approvedAt, 0);
+    const second = embedNudgeMarker(first, approvedAt, 1);
+    expect(second.match(/rr:merge-nudge/g)).toHaveLength(1);
+    expect(extractNudgeMarker(second)).toEqual({ approvedAt, number: 1 });
+  });
+
+  it("leaves the reminder marker alone", () => {
+    const readyAt = "2026-11-04T10:00:00.000Z";
+    const body = embedNudgeMarker(embedReminderMarker("body", readyAt, 2), approvedAt, 1);
+    expect(extractReminderMarker(body)).toEqual({ readyAt, number: 2 });
+    expect(extractNudgeMarker(body)).toEqual({ approvedAt, number: 1 });
+  });
+
+  it.each([
+    ["a body with no marker", "## Code Ownership"],
+    ["an empty body", ""],
+    ["a marker with no number", "<!-- rr:merge-nudge:2026-11-05T10:00:00Z -->"],
+    ["a marker with a bad time", "<!-- rr:merge-nudge:yesterday:2 -->"],
+    ["only a reminder marker", "<!-- rr:reminder:2026-11-05T10:00:00.000Z:2 -->"],
+  ])("returns null for %s", (_name, body) => {
+    expect(extractNudgeMarker(body)).toBeNull();
   });
 });
 

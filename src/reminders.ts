@@ -1,7 +1,7 @@
 import * as core from "@actions/core";
 import { embedReminderMarker, extractReminderMarker, findExistingComment } from "./comment";
 import { getSlackChannel, humanizeSlug } from "./config";
-import { EXTERNAL_CONTRIBUTION_LABEL, resolveTeamSlugFromLabel, isReadyLabel } from "./router";
+import { resolveTeamSlugFromLabel, isReadyLabel, standingReviews } from "./router";
 import { reminderNumber, resolveReminders } from "./schedule";
 import { sendSlackReminder } from "./slack";
 import { ActionInputs, OrgConfig, Octokit, RemindersConfig } from "./types";
@@ -61,16 +61,15 @@ export async function handleSchedule(octokit: Octokit, ctx: ReminderContext): Pr
     );
     if (!hasReadyLabel) continue;
 
-    const hasExternalLabel = issueLabels.some((l) => l.name === EXTERNAL_CONTRIBUTION_LABEL);
-    if (hasExternalLabel) {
-      core.info(`PR #${issue.number}: External contribution, skipping reminder`);
-      continue;
-    }
-
     const needsReviewLabels = issueLabels.filter((l) =>
       l.name.startsWith(ctx.inputs.needsReviewPrefix + ":")
     );
     if (needsReviewLabels.length === 0) continue;
+
+    if (issue.draft) {
+      core.debug(`PR #${issue.number}: Draft, skipping reminder`);
+      continue;
+    }
 
     const readyAt = await getReadyForReviewTime(octokit, ctx.owner, ctx.repo, issue.number, [
       ctx.inputs.readyLabel,
@@ -86,6 +85,11 @@ export async function handleSchedule(octokit: Octokit, ctx: ReminderContext): Pr
       core.debug(
         `PR #${issue.number}: Review requested recently (${readyAt.toISOString()}), skipping`
       );
+      continue;
+    }
+
+    if (await hasStandingChangesRequest(octokit, ctx.owner, ctx.repo, issue.number)) {
+      core.debug(`PR #${issue.number}: Changes requested, waiting on the author, skipping`);
       continue;
     }
 
@@ -168,6 +172,32 @@ async function claimReminder(
   } catch (error) {
     core.warning(
       `Failed to record the reminder for PR #${prNumber}: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return false;
+  }
+}
+
+/**
+ * True when a reviewer's latest standing review requests changes, so the PR waits on its author.
+ * A failed read counts as false: a reminder that may be redundant beats a silent PR.
+ */
+async function hasStandingChangesRequest(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number
+): Promise<boolean> {
+  try {
+    const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
+      owner,
+      repo,
+      pull_number: prNumber,
+      per_page: 100,
+    });
+    return [...standingReviews(reviews).values()].some((r) => r.state === "CHANGES_REQUESTED");
+  } catch (error) {
+    core.warning(
+      `Failed to read the reviews of PR #${prNumber}: ${error instanceof Error ? error.message : String(error)}`
     );
     return false;
   }

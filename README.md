@@ -189,7 +189,9 @@ just without the title.
 When `reminders.enabled` is `true`, a scheduled run scans open PRs that still
 have the "Ready for Review" label and any "Needs Review" team labels, then
 re-sends Slack notifications. Only PRs where the "Ready for Review" label was
-added at least `stale_hours` (default 24) ago are reminded.
+added at least `stale_hours` (default 24) ago are reminded. A draft PR and a PR
+with a standing request for changes get no reminder, because the PR waits on its
+author. Fork PRs labeled `external-contribution` get reminders like any other PR.
 
 Add a `schedule` trigger to your workflow:
 

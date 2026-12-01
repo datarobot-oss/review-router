@@ -1155,6 +1155,32 @@ export async function handleAssigned(octokit: Octokit, ctx: AssignedContext): Pr
 /** The review states that decide where a reviewer stands. A plain comment review changes nothing. */
 const STANDING_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
 
+export interface StandingReview {
+  login: string;
+  state: string;
+  commitId: string;
+}
+
+/**
+ * Where each reviewer stands, keyed by lowercase login. The API lists reviews oldest first, so
+ * the last standing review of a person wins.
+ */
+export function standingReviews(
+  reviews: Awaited<ReturnType<Octokit["rest"]["pulls"]["listReviews"]>>["data"]
+): Map<string, StandingReview> {
+  const standing = new Map<string, StandingReview>();
+  for (const review of reviews) {
+    const login = review.user?.login;
+    if (!login || !STANDING_STATES.has(review.state)) continue;
+    standing.set(login.toLowerCase(), {
+      login,
+      state: review.state,
+      commitId: review.commit_id ?? "",
+    });
+  }
+  return standing;
+}
+
 interface PullCommit {
   sha: string;
   author?: { login?: string; type?: string } | null;
@@ -1206,17 +1232,7 @@ export async function handleReviewedPush(
     return;
   }
 
-  // The API lists reviews oldest first, so the last standing review of a person wins.
-  const standing = new Map<string, { login: string; state: string; commitId: string }>();
-  for (const review of reviews) {
-    const login = review.user?.login;
-    if (!login || !STANDING_STATES.has(review.state)) continue;
-    standing.set(login.toLowerCase(), {
-      login,
-      state: review.state,
-      commitId: review.commit_id ?? "",
-    });
-  }
+  const standing = standingReviews(reviews);
 
   const person = formatGitHubUser(ctx.pusher, ctx.teamsConfig.users);
   const icon = iconOf(ctx.teamsConfig, "new_commits");

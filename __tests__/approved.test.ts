@@ -21,6 +21,8 @@ const pull = (overrides: Partial<PullSnapshot> = {}): PullSnapshot => ({
   mergeStateStatus: "CLEAN",
   author: "bob",
   authorIsBot: false,
+  inMergeQueue: false,
+  autoMergeEnabled: false,
   labels: ["Ready for Review"],
   reviews: [{ login: "alice", state: "APPROVED", submittedAt: "2026-11-01T10:00:00Z" }],
   ...overrides,
@@ -41,6 +43,18 @@ describe("approvalOf", () => {
     ],
     ["a draft", { isDraft: true }, null],
     ["a bot author", { author: "dependabot[bot]", authorIsBot: true }, null],
+    ["a PR in the merge queue", { inMergeQueue: true }, null],
+    ["a PR with auto-merge on", { autoMergeEnabled: true }, null],
+    [
+      "a PR with auto-merge on that is behind its base",
+      { autoMergeEnabled: true, mergeStateStatus: "BEHIND" },
+      { approvedAt: "2026-11-01T10:00:00Z", approvers: ["alice"] },
+    ],
+    [
+      "a PR with auto-merge on that has conflicts",
+      { autoMergeEnabled: true, mergeStateStatus: "DIRTY" },
+      { approvedAt: "2026-11-01T10:00:00Z", approvers: ["alice"] },
+    ],
     [
       "a Needs Review label of another team",
       { labels: ["Ready for Review", "Needs Review: Backend"] },
@@ -68,6 +82,8 @@ const node = (number: number, overrides: object = {}) => ({
   isDraft: false,
   mergeStateStatus: "CLEAN",
   author: { login: "bob", __typename: "User" },
+  isInMergeQueue: false,
+  autoMergeRequest: null,
   labels: { nodes: [{ name: "Ready for Review" }] },
   latestOpinionatedReviews: {
     nodes: [{ state: "APPROVED", submittedAt: "2026-11-01T10:00:00Z", author: { login: "alice" } }],
@@ -117,10 +133,30 @@ describe("fetchOpenPulls", () => {
         mergeStateStatus: "CLEAN",
         author: "bob",
         authorIsBot: false,
+        inMergeQueue: false,
+        autoMergeEnabled: false,
         labels: ["Ready for Review"],
         reviews: [{ login: "alice", state: "APPROVED", submittedAt: "2026-11-01T10:00:00Z" }],
       },
     ]);
+  });
+
+  it("marks a PR in the merge queue", async () => {
+    octokit.graphql.mockResolvedValueOnce(page([node(1, { isInMergeQueue: true })], null));
+
+    const [snapshot] = await fetch();
+
+    expect(snapshot.inMergeQueue).toBe(true);
+  });
+
+  it("marks a PR with auto-merge enabled", async () => {
+    octokit.graphql.mockResolvedValueOnce(
+      page([node(1, { autoMergeRequest: { enabledAt: "2026-11-02T10:00:00Z" } })], null)
+    );
+
+    const [snapshot] = await fetch();
+
+    expect(snapshot.autoMergeEnabled).toBe(true);
   });
 
   it("marks a bot author", async () => {

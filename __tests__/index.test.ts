@@ -90,6 +90,16 @@ describe("pull request events that change the head commit", () => {
     expect(router.syncReviewCheck).not.toHaveBeenCalled();
   });
 
+  it("hands the label names of the PR to the ready for review handler", async () => {
+    const router = await runAction("ready_for_review", {
+      pullRequest: { labels: [{ name: "go" }, { name: "Ready for Review" }] },
+    });
+    expect(router.handleReadyForReview).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ labels: ["go", "Ready for Review"] })
+    );
+  });
+
   it("leaves the check alone for an unrelated PR action", async () => {
     const router = await runAction("edited");
     expect(router.syncReviewCheck).not.toHaveBeenCalled();

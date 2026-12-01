@@ -82012,6 +82012,8 @@ const OPEN_PULLS_QUERY = `
           isDraft
           mergeStateStatus
           author { login __typename }
+          isInMergeQueue
+          autoMergeRequest { enabledAt }
           labels(first: 30) { nodes { name } }
           latestOpinionatedReviews(first: 20, writersOnly: true) {
             nodes { state submittedAt author { login } }
@@ -82030,6 +82032,8 @@ function toSnapshot(node) {
         // GitHub shows a deleted account as ghost.
         author: node.author?.login ?? "ghost",
         authorIsBot: node.author?.__typename === "Bot",
+        inMergeQueue: node.isInMergeQueue,
+        autoMergeEnabled: node.autoMergeRequest !== null,
         labels: node.labels.nodes.map((l) => l.name),
         reviews: node.latestOpinionatedReviews.nodes.flatMap((r) => r.author ? [{ login: r.author.login, state: r.state, submittedAt: r.submittedAt }] : []),
     };
@@ -82052,12 +82056,18 @@ async function fetchOpenPulls(octokit, owner, repo) {
 }
 /**
  * The approval that makes a PR wait for a merge, or null when the PR is not in that state. A draft,
- * a bot's PR, a PR some team still has to review (its `Needs Review:` label is there) and a PR with
- * a standing request for changes are not. `approvedAt` is the latest approval, which starts a new
- * cycle when someone approves again.
+ * a bot's PR, a PR in the merge queue or with auto-merge on that is not behind or in conflict (it
+ * merges without anyone), a PR some team still has to review (its `Needs Review:` label is there)
+ * and a PR with a standing request for changes are not. `approvedAt` is the latest approval, which
+ * starts a new cycle when someone approves again.
  */
 function approvalOf(pull, needsReviewPrefix) {
-    if (pull.isDraft || pull.authorIsBot)
+    // Auto-merge neither updates a stale branch nor resolves conflicts, so those PRs still wait for a person.
+    const mergesAlone = pull.inMergeQueue ||
+        (pull.autoMergeEnabled &&
+            pull.mergeStateStatus !== "BEHIND" &&
+            pull.mergeStateStatus !== "DIRTY");
+    if (pull.isDraft || pull.authorIsBot || mergesAlone)
         return null;
     if (pull.labels.some((l) => l.startsWith(`${needsReviewPrefix}:`)))
         return null;
@@ -84883,6 +84893,7 @@ async function run() {
             prNumber: pr.number,
             author: pr.user?.login ?? "",
             isFork: pr.head?.repo?.full_name !== pr.base?.repo?.full_name,
+            labels: (pr.labels ?? []).map((label) => label.name),
             inputs,
             teamsConfig,
         });
@@ -86636,21 +86647,33 @@ async function handleOpened(octokit, ctx) {
         await (0, comment_1.postExternalComment)(octokit, ctx.owner, ctx.repo, ctx.prNumber, message);
     }
 }
+/**
+ * Adds the ready label when a draft is marked ready, which routes the PR. A PR from a fork gets
+ * it only when `external_contributors.auto_label` is on and its author has no write access.
+ */
 async function handleReadyForReview(octokit, ctx) {
-    if (!ctx.teamsConfig.external_contributors?.auto_label) {
-        core.info("External contributor auto-label is disabled or not configured");
+    // The gate decides whether a person has to review a Dependabot PR, so a draft toggle must not route it.
+    if (ctx.author === DEPENDABOT_LOGIN) {
+        core.info(`PR #${ctx.prNumber} is from Dependabot, leaving its routing to the gate`);
         return;
     }
-    if (!ctx.isFork) {
-        core.info("PR is not from a fork, skipping external contributor auto-label");
+    const alreadyRouted = ctx.labels.some((name) => isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases));
+    if (alreadyRouted) {
+        core.info(`PR #${ctx.prNumber} already has a ready label`);
         return;
     }
-    const isMaintainer = await (0, auth_1.isRepoMaintainer)(octokit, ctx.owner, ctx.repo, ctx.author);
-    if (isMaintainer) {
-        core.info(`Fork PR #${ctx.prNumber} opened by maintainer @${ctx.author}, skipping external-contribution ready label`);
-        return;
+    if (ctx.isFork) {
+        if (!ctx.teamsConfig.external_contributors?.auto_label) {
+            core.info("External contributor auto-label is disabled or not configured");
+            return;
+        }
+        const isMaintainer = await (0, auth_1.isRepoMaintainer)(octokit, ctx.owner, ctx.repo, ctx.author);
+        if (isMaintainer) {
+            core.info(`Fork PR #${ctx.prNumber} opened by maintainer @${ctx.author}, skipping external-contribution ready label`);
+            return;
+        }
     }
-    core.info(`Fork PR #${ctx.prNumber} marked ready, adding "${ctx.inputs.readyLabel}" label`);
+    core.info(`PR #${ctx.prNumber} marked ready, adding "${ctx.inputs.readyLabel}" label`);
     try {
         await octokit.rest.issues.addLabels({
             owner: ctx.owner,
@@ -86660,7 +86683,7 @@ async function handleReadyForReview(octokit, ctx) {
         });
     }
     catch (error) {
-        core.warning(`Failed to add label to fork PR #${ctx.prNumber}: ${error instanceof Error ? error.message : String(error)}`);
+        core.warning(`Failed to add label to PR #${ctx.prNumber}: ${error instanceof Error ? error.message : String(error)}`);
     }
 }
 async function handleClosed(octokit, ctx) {

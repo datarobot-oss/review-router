@@ -1522,6 +1522,21 @@ describe("handleReadyForReview", () => {
     expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
   });
 
+  it("leaves a Dependabot PR to the gate", async () => {
+    await handleReadyForReview(mockOctokit as any, {
+      owner: "org",
+      repo: "repo",
+      prNumber: 10,
+      author: "dependabot[bot]",
+      isFork: false,
+      labels: [],
+      inputs: baseInputs,
+      teamsConfig,
+    });
+
+    expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
+  });
+
   it("does not throw when adding the label to a same-repo PR fails", async () => {
     mockOctokit.rest.issues.addLabels.mockRejectedValue(new Error("API error"));
 

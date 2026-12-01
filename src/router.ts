@@ -780,6 +780,12 @@ export async function handleReadyForReview(
   octokit: Octokit,
   ctx: ReadyForReviewContext
 ): Promise<void> {
+  // The gate decides whether a person has to review a Dependabot PR, so a draft toggle must not route it.
+  if (ctx.author === DEPENDABOT_LOGIN) {
+    core.info(`PR #${ctx.prNumber} is from Dependabot, leaving its routing to the gate`);
+    return;
+  }
+
   const alreadyRouted = ctx.labels.some((name) =>
     isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases)
   );

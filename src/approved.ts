@@ -112,16 +112,22 @@ export async function fetchOpenPulls(
 
 /**
  * The approval that makes a PR wait for a merge, or null when the PR is not in that state. A draft,
- * a bot's PR, a PR in the merge queue or with auto-merge on (it merges without anyone), a PR some
- * team still has to review (its `Needs Review:` label is there) and a PR with a standing request
- * for changes are not. `approvedAt` is the latest approval, which starts a new cycle when someone
- * approves again.
+ * a bot's PR, a PR in the merge queue or with auto-merge on that is not behind or in conflict (it
+ * merges without anyone), a PR some team still has to review (its `Needs Review:` label is there)
+ * and a PR with a standing request for changes are not. `approvedAt` is the latest approval, which
+ * starts a new cycle when someone approves again.
  */
 export function approvalOf(
   pull: PullSnapshot,
   needsReviewPrefix: string
 ): { approvedAt: string; approvers: string[] } | null {
-  if (pull.isDraft || pull.authorIsBot || pull.inMergeQueue || pull.autoMergeEnabled) return null;
+  // Auto-merge neither updates a stale branch nor resolves conflicts, so those PRs still wait for a person.
+  const mergesAlone =
+    pull.inMergeQueue ||
+    (pull.autoMergeEnabled &&
+      pull.mergeStateStatus !== "BEHIND" &&
+      pull.mergeStateStatus !== "DIRTY");
+  if (pull.isDraft || pull.authorIsBot || mergesAlone) return null;
   if (pull.labels.some((l) => l.startsWith(`${needsReviewPrefix}:`))) return null;
   if (pull.reviews.some((r) => r.state === "CHANGES_REQUESTED")) return null;
   const approvals = pull.reviews.filter((r) => r.state === "APPROVED");

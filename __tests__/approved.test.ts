@@ -46,6 +46,16 @@ describe("approvalOf", () => {
     ["a PR in the merge queue", { inMergeQueue: true }, null],
     ["a PR with auto-merge on", { autoMergeEnabled: true }, null],
     [
+      "a PR with auto-merge on that is behind its base",
+      { autoMergeEnabled: true, mergeStateStatus: "BEHIND" },
+      { approvedAt: "2026-11-01T10:00:00Z", approvers: ["alice"] },
+    ],
+    [
+      "a PR with auto-merge on that has conflicts",
+      { autoMergeEnabled: true, mergeStateStatus: "DIRTY" },
+      { approvedAt: "2026-11-01T10:00:00Z", approvers: ["alice"] },
+    ],
+    [
       "a Needs Review label of another team",
       { labels: ["Ready for Review", "Needs Review: Backend"] },
       null,

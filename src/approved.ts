@@ -17,6 +17,8 @@ export interface PullSnapshot {
   mergeStateStatus: string;
   author: string;
   authorIsBot: boolean;
+  inMergeQueue: boolean;
+  autoMergeEnabled: boolean;
   labels: string[];
   /** The latest approving or change-requesting review of each reviewer with write access. */
   reviews: { login: string; state: string; submittedAt: string }[];
@@ -34,6 +36,8 @@ const OPEN_PULLS_QUERY = `
           isDraft
           mergeStateStatus
           author { login __typename }
+          isInMergeQueue
+          autoMergeRequest { enabledAt }
           labels(first: 30) { nodes { name } }
           latestOpinionatedReviews(first: 20, writersOnly: true) {
             nodes { state submittedAt author { login } }
@@ -50,6 +54,8 @@ interface PullNode {
   isDraft: boolean;
   mergeStateStatus: string;
   author: { login: string; __typename: string } | null;
+  isInMergeQueue: boolean;
+  autoMergeRequest: { enabledAt: string } | null;
   labels: { nodes: { name: string }[] };
   latestOpinionatedReviews: {
     nodes: { state: string; submittedAt: string; author: { login: string } | null }[];
@@ -74,6 +80,8 @@ function toSnapshot(node: PullNode): PullSnapshot {
     // GitHub shows a deleted account as ghost.
     author: node.author?.login ?? "ghost",
     authorIsBot: node.author?.__typename === "Bot",
+    inMergeQueue: node.isInMergeQueue,
+    autoMergeEnabled: node.autoMergeRequest !== null,
     labels: node.labels.nodes.map((l) => l.name),
     reviews: node.latestOpinionatedReviews.nodes.flatMap((r) =>
       r.author ? [{ login: r.author.login, state: r.state, submittedAt: r.submittedAt }] : []
@@ -104,15 +112,16 @@ export async function fetchOpenPulls(
 
 /**
  * The approval that makes a PR wait for a merge, or null when the PR is not in that state. A draft,
- * a bot's PR, a PR some team still has to review (its `Needs Review:` label is there) and a PR with
- * a standing request for changes are not. `approvedAt` is the latest approval, which starts a new
- * cycle when someone approves again.
+ * a bot's PR, a PR in the merge queue or with auto-merge on (it merges without anyone), a PR some
+ * team still has to review (its `Needs Review:` label is there) and a PR with a standing request
+ * for changes are not. `approvedAt` is the latest approval, which starts a new cycle when someone
+ * approves again.
  */
 export function approvalOf(
   pull: PullSnapshot,
   needsReviewPrefix: string
 ): { approvedAt: string; approvers: string[] } | null {
-  if (pull.isDraft || pull.authorIsBot) return null;
+  if (pull.isDraft || pull.authorIsBot || pull.inMergeQueue || pull.autoMergeEnabled) return null;
   if (pull.labels.some((l) => l.startsWith(`${needsReviewPrefix}:`))) return null;
   if (pull.reviews.some((r) => r.state === "CHANGES_REQUESTED")) return null;
   const approvals = pull.reviews.filter((r) => r.state === "APPROVED");

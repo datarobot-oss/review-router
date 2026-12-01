@@ -234,6 +234,33 @@ describe("handleLabeled", () => {
       expect(comment.embedDmCursor).not.toHaveBeenCalled();
     });
 
+    it("keeps the merge nudge marker when the router rewrites the comment", async () => {
+      const approvedAt = "2026-11-05T10:00:00.000Z";
+      (comment.findExistingComment as jest.Mock).mockResolvedValue({ id: 7, body: "old" });
+      (comment.extractReminderMarker as jest.Mock).mockReturnValue(null);
+      (comment.extractNudgeMarker as jest.Mock).mockReturnValue({ approvedAt, number: 1 });
+      (comment.embedNudgeMarker as jest.Mock).mockImplementation(
+        (body: string, iso: string, number: number) => `${body}|nudge|${iso}|${number}`
+      );
+      await handleLabeled(mockOctokit as any, ctx);
+      expect(comment.upsertComment).toHaveBeenCalledWith(
+        expect.anything(),
+        "datarobot-community",
+        "test-repo",
+        1,
+        `BODY|nudge|${approvedAt}|1`,
+        { id: 7, body: "old" }
+      );
+    });
+
+    it("adds no merge nudge marker to a comment that never had one", async () => {
+      (comment.findExistingComment as jest.Mock).mockResolvedValue({ id: 7, body: "old" });
+      (comment.extractReminderMarker as jest.Mock).mockReturnValue(null);
+      (comment.extractNudgeMarker as jest.Mock).mockReturnValue(null);
+      await handleLabeled(mockOctokit as any, ctx);
+      expect(comment.embedNudgeMarker).not.toHaveBeenCalled();
+    });
+
     it("adds no cursor when the PR has no ownership comment yet", async () => {
       (comment.findExistingComment as jest.Mock).mockResolvedValue(null);
       await handleLabeled(mockOctokit as any, ctx);
@@ -563,6 +590,23 @@ describe("handleLabeled", () => {
 
       expect(comment.embedReminderMarker).not.toHaveBeenCalled();
       expect(comment.embedDmCursor).not.toHaveBeenCalled();
+    });
+
+    it("keeps the merge nudge marker in the warning", async () => {
+      const approvedAt = "2026-11-05T10:00:00.000Z";
+      (comment.findExistingComment as jest.Mock).mockResolvedValue({ id: 7, body: "old" });
+      (comment.extractReminderMarker as jest.Mock).mockReturnValue(null);
+      (comment.extractDmCursor as jest.Mock).mockReturnValue(null);
+      (comment.extractNudgeMarker as jest.Mock).mockReturnValue({ approvedAt, number: 1 });
+      (comment.embedNudgeMarker as jest.Mock).mockImplementation(
+        (body: string, iso: string, number: number) => `${body}|nudge|${iso}|${number}`
+      );
+
+      await handleLabeled(mockOctokit as any, warningCtx);
+
+      const [, , , , body] = (comment.upsertComment as jest.Mock).mock.calls[0];
+      expect(body).toContain("CODEOWNERS");
+      expect(body).toContain(`|nudge|${approvedAt}|1`);
     });
 
     it("creates the warning when the PR has no ownership comment yet", async () => {
@@ -1917,6 +1961,13 @@ describe("isFirstCommentOfReview", () => {
 describe("formatGitHubUser", () => {
   it("mentions a login that has a Slack user", () => {
     expect(formatGitHubUser("bob", { bob: "U_BOB" })).toBe("<@U_BOB>");
+  });
+
+  it.each([
+    ["jdoe", { JDoe: "U_JDOE" }],
+    ["JDoe", { jdoe: "U_JDOE" }],
+  ])("mentions the login %s when the case of the Slack user key differs", (login, users) => {
+    expect(formatGitHubUser(login, users)).toBe("<@U_JDOE>");
   });
 
   it("links the GitHub profile of a login without a Slack user", () => {

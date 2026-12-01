@@ -210,6 +210,12 @@ A repository can override `enabled`, `stale_hours` and `interval_hours` for itse
 
 A scheduled run costs about 10 API calls plus 10 per open PR. It stops when less than 20% of the hourly API budget remains, and logs the calls it used.
 
+### Approved PR nudges
+
+When `reminders.enabled` is `true`, a scheduled run also looks for open PRs that are approved and not yet merged. A PR qualifies when it is not a draft, a person with write access approved it, no reviewer with write access has requested changes, and no `Needs Review` label is left. `stale_hours` after the latest approval, the Router replies in the Slack thread of the PR. The reply mentions the author when the author can merge, and the approvers otherwise, and says whether the PR is ready, behind its base branch, has conflicts, or branch rules still block the merge, such as a required review or check.
+
+The nudge follows `interval_hours` like a reminder, at most 3 times per approval, and a new approval starts over. Without `interval_hours`, one nudge goes out per approval. A PR with no Slack thread, and a thread muted with `:mute:` or `:no_bell:`, gets no nudge. The read costs one GraphQL query per 50 open PRs, plus about 2 REST calls on each run for every approved PR that is past `stale_hours` and has a Slack thread, and a few more when a nudge goes out.
+
 ### Slack DMs
 
 The bot sends Slack direct messages to PR authors, assignees, reviewers asked by name, and mentioned people. DMs are on by default. Set `notifications.dm.enabled: false` to turn them off for an org. See [Slack notifications](docs/setup/notifications.md) for who gets which message and for setup.

@@ -7,10 +7,12 @@ import {
   upsertComment,
   COMMENT_MARKER,
   embedDmCursor,
+  embedNudgeMarker,
   embedReminderMarker,
   embedSlackRefs,
   embedSlackRefsInDescription,
   extractDmCursor,
+  extractNudgeMarker,
   extractReminderMarker,
   extractSlackRefsFromDescription,
   mergeSlackRefs,
@@ -159,7 +161,7 @@ export interface ReviewContext {
   headSha?: string;
 }
 
-async function getSlackRefsWithFallback(
+export async function getSlackRefsWithFallback(
   octokit: Octokit,
   owner: string,
   repo: string,
@@ -199,8 +201,8 @@ async function getSlackRefsWithFallback(
 }
 
 /**
- * Keeps the markers that the reminders and the DM replay store in the ownership comment when the
- * router writes a new body for it.
+ * Keeps the markers that the reminders, the merge nudges and the DM replay store in the ownership
+ * comment when the router writes a new body for it.
  */
 function keepStoredMarkers(body: string, existing: { body: string } | null): string {
   if (!existing) return body;
@@ -208,8 +210,12 @@ function keepStoredMarkers(body: string, existing: { body: string } | null): str
   const withReminder = reminder
     ? embedReminderMarker(body, reminder.readyAt, reminder.number)
     : body;
+  const nudge = extractNudgeMarker(existing.body);
+  const withNudge = nudge
+    ? embedNudgeMarker(withReminder, nudge.approvedAt, nudge.number)
+    : withReminder;
   const dmCursor = extractDmCursor(existing.body);
-  return dmCursor ? embedDmCursor(withReminder, dmCursor) : withReminder;
+  return dmCursor ? embedDmCursor(withNudge, dmCursor) : withNudge;
 }
 
 export async function handleLabeled(octokit: Octokit, ctx: LabeledContext): Promise<void> {
@@ -915,7 +921,7 @@ export async function handleClosed(octokit: Octokit, ctx: ClosedContext): Promis
  * to its GitHub page. Bot logins link to the app page, because github.com/<name>[bot] does not resolve.
  */
 export function formatGitHubUser(login: string, users: Record<string, string> | undefined): string {
-  const slackId = users?.[login];
+  const slackId = findSlackId(users, login);
   if (slackId) return `<@${slackId}>`;
   const botSuffix = "[bot]";
   const page = login.endsWith(botSuffix) ? `apps/${login.slice(0, -botSuffix.length)}` : login;

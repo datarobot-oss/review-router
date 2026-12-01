@@ -179,6 +179,27 @@ export function embedReminderMarker(body: string, readyAt: string, number: numbe
   return `${body}\n${marker}`;
 }
 
+const NUDGE_PATTERN =
+  /<!-- rr:merge-nudge:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z):(\d+) -->/;
+
+export interface NudgeMarker {
+  /** When the PR was last approved, which tells one approval from the next. */
+  approvedAt: string;
+  /** The number of the last merge nudge sent for that approval. */
+  number: number;
+}
+
+export function extractNudgeMarker(body: string): NudgeMarker | null {
+  const match = body.match(NUDGE_PATTERN);
+  return match ? { approvedAt: match[1], number: Number(match[2]) } : null;
+}
+
+export function embedNudgeMarker(body: string, approvedAt: string, number: number): string {
+  const marker = `<!-- rr:merge-nudge:${approvedAt}:${number} -->`;
+  if (NUDGE_PATTERN.test(body)) return body.replace(NUDGE_PATTERN, marker);
+  return `${body}\n${marker}`;
+}
+
 export async function findExistingComment(
   octokit: Octokit,
   owner: string,

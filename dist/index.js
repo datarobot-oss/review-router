@@ -81773,6 +81773,248 @@ function evaluateGates(input) {
 
 /***/ }),
 
+/***/ 3588:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.fetchOpenPulls = fetchOpenPulls;
+exports.approvalOf = approvalOf;
+exports.nudgeText = nudgeText;
+exports.handleApprovedNudges = handleApprovedNudges;
+const core = __importStar(__nccwpck_require__(7484));
+const web_api_1 = __nccwpck_require__(5105);
+const auth_1 = __nccwpck_require__(9081);
+const comment_1 = __nccwpck_require__(2246);
+const router_1 = __nccwpck_require__(8954);
+const schedule_1 = __nccwpck_require__(6318);
+const slack_1 = __nccwpck_require__(6691);
+const HOUR_MS = 60 * 60 * 1000;
+// A page of 100 with these fields returned an HTML error from the API.
+const OPEN_PULLS_QUERY = `
+  query ($owner: String!, $repo: String!, $after: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequests(states: OPEN, first: 50, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          number
+          body
+          isDraft
+          mergeStateStatus
+          author { login __typename }
+          labels(first: 30) { nodes { name } }
+          latestOpinionatedReviews(first: 20, writersOnly: true) {
+            nodes { state submittedAt author { login } }
+          }
+        }
+      }
+    }
+  }
+`;
+function toSnapshot(node) {
+    return {
+        number: node.number,
+        body: node.body,
+        isDraft: node.isDraft,
+        mergeStateStatus: node.mergeStateStatus,
+        // GitHub shows a deleted account as ghost.
+        author: node.author?.login ?? "ghost",
+        authorIsBot: node.author?.__typename === "Bot",
+        labels: node.labels.nodes.map((l) => l.name),
+        reviews: node.latestOpinionatedReviews.nodes.flatMap((r) => r.author ? [{ login: r.author.login, state: r.state, submittedAt: r.submittedAt }] : []),
+    };
+}
+/** Reads every open PR of the repo. Errors propagate. */
+async function fetchOpenPulls(octokit, owner, repo) {
+    const pulls = [];
+    let after = null;
+    do {
+        const data = await octokit.graphql(OPEN_PULLS_QUERY, {
+            owner,
+            repo,
+            after,
+        });
+        const { nodes, pageInfo } = data.repository.pullRequests;
+        pulls.push(...nodes.map(toSnapshot));
+        after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+    } while (after !== null);
+    return pulls;
+}
+/**
+ * The approval that makes a PR wait for a merge, or null when the PR is not in that state. A draft,
+ * a bot's PR, a PR some team still has to review (its `Needs Review:` label is there) and a PR with
+ * a standing request for changes are not. `approvedAt` is the latest approval, which starts a new
+ * cycle when someone approves again.
+ */
+function approvalOf(pull, needsReviewPrefix) {
+    if (pull.isDraft || pull.authorIsBot)
+        return null;
+    if (pull.labels.some((l) => l.startsWith(`${needsReviewPrefix}:`)))
+        return null;
+    if (pull.reviews.some((r) => r.state === "CHANGES_REQUESTED"))
+        return null;
+    const approvals = pull.reviews.filter((r) => r.state === "APPROVED");
+    if (approvals.length === 0)
+        return null;
+    // GitHub timestamps share one fixed format, so the later one sorts last as text.
+    const approvedAt = approvals.map((r) => r.submittedAt).reduce((a, b) => (a > b ? a : b));
+    return { approvedAt, approvers: approvals.map((r) => r.login) };
+}
+const MAX_NUDGES = 3;
+const STATUS_BY_MERGE_STATE = {
+    CLEAN: "It is ready to merge.",
+    UNSTABLE: "It is ready to merge.",
+    HAS_HOOKS: "It is ready to merge.",
+    BEHIND: "It is behind its base branch.",
+    DIRTY: "It has conflicts with its base branch.",
+    BLOCKED: "Branch rules still block the merge, such as a required review or check.",
+};
+/**
+ * The thread reply for an approved PR, or null while GitHub still computes the merge state.
+ * `who` is the author when they can merge, and the approvers otherwise.
+ */
+function nudgeText(mergeState, who, authorCanMerge) {
+    const status = STATUS_BY_MERGE_STATE[mergeState];
+    if (!status)
+        return null;
+    const lead = authorCanMerge
+        ? `${who}, this PR is approved.`
+        : `${who}, you approved this PR, and its author can't merge it.`;
+    return `${lead} ${status}`;
+}
+/**
+ * Replies in the Slack threads of approved PRs that wait for a merge. The nudge is due
+ * `stale_hours` after the latest approval. With `interval_hours` it repeats at that pace, up to
+ * 3 times per approval, and without it one nudge goes out per approval. An approval that is already
+ * past the third interval when the first nudge runs still gets that one. A PR with no Slack
+ * thread gets none. Never throws.
+ */
+async function handleApprovedNudges(octokit, ctx) {
+    const settings = (0, schedule_1.resolveReminders)(ctx.teamsConfig.reminders, ctx.repoReminders);
+    if (!settings.enabled || !ctx.inputs.slackToken)
+        return;
+    let pulls;
+    try {
+        pulls = await fetchOpenPulls(octokit, ctx.owner, ctx.repo);
+    }
+    catch (error) {
+        core.warning(`Failed to list open PRs for merge nudges: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+    }
+    const client = new web_api_1.WebClient(ctx.inputs.slackToken);
+    const staleMs = settings.staleHours * HOUR_MS;
+    for (const pull of pulls) {
+        const approval = approvalOf(pull, ctx.inputs.needsReviewPrefix);
+        if (!approval)
+            continue;
+        const sinceDue = Date.now() - new Date(approval.approvedAt).getTime() - staleMs;
+        if (sinceDue < 0)
+            continue;
+        const number = (0, schedule_1.reminderNumber)(sinceDue, settings.intervalHours) ?? 0;
+        try {
+            await nudge(octokit, client, ctx, pull, approval, number);
+        }
+        catch (error) {
+            core.warning(`Failed to nudge PR #${pull.number}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+}
+async function nudge(octokit, client, ctx, pull, approval, number) {
+    const refs = await (0, router_1.getSlackRefsWithFallback)(octokit, ctx.owner, ctx.repo, pull.number, pull.body);
+    if (refs.length === 0)
+        return;
+    const authorCanMerge = await (0, auth_1.isRepoMaintainer)(octokit, ctx.owner, ctx.repo, pull.author);
+    const users = ctx.teamsConfig.users;
+    const who = authorCanMerge
+        ? (0, router_1.formatGitHubUser)(pull.author, users)
+        : new Intl.ListFormat("en", { type: "conjunction" }).format(approval.approvers.map((login) => (0, router_1.formatGitHubUser)(login, users)));
+    const text = nudgeText(pull.mergeStateStatus, who, authorCanMerge);
+    if (text === null)
+        return;
+    if (!(await claimNudge(octokit, ctx, pull.number, approval.approvedAt, number)))
+        return;
+    for (const ref of refs) {
+        try {
+            if (await (0, slack_1.isSlackMessageMuted)(client, ref.channel, ref.ts))
+                continue;
+            await (0, slack_1.postSlackThreadReply)(client, ref.channel, ref.ts, text);
+        }
+        catch (error) {
+            core.warning(`Failed to post the merge nudge for PR #${pull.number} in ${ref.channel}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+}
+/**
+ * Records the nudge number in the ownership comment of the PR and returns true when that nudge is
+ * due: the first one for an approval always is, and a later one is while the recorded number is
+ * below its own. Its own number counts up to the third nudge at most, so a run after missed runs
+ * still sends the nudges that went out too few. The number is written before the Slack message goes
+ * out: a failed write skips the nudge, where the other order would repeat it on every run.
+ */
+async function claimNudge(octokit, ctx, prNumber, approvedAt, number) {
+    try {
+        const comment = await (0, comment_1.findExistingComment)(octokit, ctx.owner, ctx.repo, prNumber);
+        if (!comment) {
+            core.info(`PR #${prNumber}: No ownership comment to record the merge nudge in, skipping`);
+            return false;
+        }
+        const recorded = (0, comment_1.extractNudgeMarker)(comment.body);
+        if (recorded?.approvedAt === approvedAt &&
+            recorded.number >= Math.min(number, MAX_NUDGES - 1)) {
+            core.debug(`PR #${prNumber}: Merge nudge ${number} already sent, skipping`);
+            return false;
+        }
+        await octokit.rest.issues.updateComment({
+            owner: ctx.owner,
+            repo: ctx.repo,
+            comment_id: comment.id,
+            body: (0, comment_1.embedNudgeMarker)(comment.body, approvedAt, number),
+        });
+        return true;
+    }
+    catch (error) {
+        core.warning(`Failed to record the merge nudge for PR #${prNumber}: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+    }
+}
+
+
+/***/ }),
+
 /***/ 9081:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -82239,6 +82481,8 @@ exports.embedDmCursor = embedDmCursor;
 exports.removeDmCursor = removeDmCursor;
 exports.extractReminderMarker = extractReminderMarker;
 exports.embedReminderMarker = embedReminderMarker;
+exports.extractNudgeMarker = extractNudgeMarker;
+exports.embedNudgeMarker = embedNudgeMarker;
 exports.findExistingComment = findExistingComment;
 exports.upsertComment = upsertComment;
 exports.postExternalComment = postExternalComment;
@@ -82378,6 +82622,17 @@ function embedReminderMarker(body, readyAt, number) {
     const marker = `<!-- rr:reminder:${readyAt}:${number} -->`;
     if (REMINDER_PATTERN.test(body))
         return body.replace(REMINDER_PATTERN, marker);
+    return `${body}\n${marker}`;
+}
+const NUDGE_PATTERN = /<!-- rr:merge-nudge:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z):(\d+) -->/;
+function extractNudgeMarker(body) {
+    const match = body.match(NUDGE_PATTERN);
+    return match ? { approvedAt: match[1], number: Number(match[2]) } : null;
+}
+function embedNudgeMarker(body, approvedAt, number) {
+    const marker = `<!-- rr:merge-nudge:${approvedAt}:${number} -->`;
+    if (NUDGE_PATTERN.test(body))
+        return body.replace(NUDGE_PATTERN, marker);
     return `${body}\n${marker}`;
 }
 async function findExistingComment(octokit, owner, repo, prNumber) {
@@ -84204,6 +84459,7 @@ const router_1 = __nccwpck_require__(8954);
 const comment_1 = __nccwpck_require__(2246);
 const mentions_1 = __nccwpck_require__(3076);
 const unmapped_1 = __nccwpck_require__(1215);
+const approved_1 = __nccwpck_require__(3588);
 const reminders_1 = __nccwpck_require__(9924);
 const reconcile_1 = __nccwpck_require__(1175);
 const auth_1 = __nccwpck_require__(9081);
@@ -84391,6 +84647,7 @@ async function run() {
             teamsConfig,
             repoReminders,
         });
+        await (0, approved_1.handleApprovedNudges)(octokit, { owner, repo, inputs, teamsConfig, repoReminders });
         const after = quota && (await (0, rate_limit_1.readQuota)(octokit));
         if (quota && after) {
             core.info(`The scheduled run used about ${quota.remaining - after.remaining} API calls.`);
@@ -85706,6 +85963,7 @@ exports.isReadyLabel = isReadyLabel;
 exports.isHumanTeamLabel = isHumanTeamLabel;
 exports.classifyLabel = classifyLabel;
 exports.shouldSkipDuplicateRouting = shouldSkipDuplicateRouting;
+exports.getSlackRefsWithFallback = getSlackRefsWithFallback;
 exports.handleLabeled = handleLabeled;
 exports.handleReviewSubmitted = handleReviewSubmitted;
 exports.syncReviewCheck = syncReviewCheck;
@@ -85823,8 +86081,8 @@ async function getSlackRefsWithFallback(octokit, owner, repo, prNumber, prBody) 
     return legacyRefs;
 }
 /**
- * Keeps the markers that the reminders and the DM replay store in the ownership comment when the
- * router writes a new body for it.
+ * Keeps the markers that the reminders, the merge nudges and the DM replay store in the ownership
+ * comment when the router writes a new body for it.
  */
 function keepStoredMarkers(body, existing) {
     if (!existing)
@@ -85833,8 +86091,12 @@ function keepStoredMarkers(body, existing) {
     const withReminder = reminder
         ? (0, comment_1.embedReminderMarker)(body, reminder.readyAt, reminder.number)
         : body;
+    const nudge = (0, comment_1.extractNudgeMarker)(existing.body);
+    const withNudge = nudge
+        ? (0, comment_1.embedNudgeMarker)(withReminder, nudge.approvedAt, nudge.number)
+        : withReminder;
     const dmCursor = (0, comment_1.extractDmCursor)(existing.body);
-    return dmCursor ? (0, comment_1.embedDmCursor)(withReminder, dmCursor) : withReminder;
+    return dmCursor ? (0, comment_1.embedDmCursor)(withNudge, dmCursor) : withNudge;
 }
 async function handleLabeled(octokit, ctx) {
     const files = await octokit.paginate(octokit.rest.pulls.listFiles, {
@@ -86295,7 +86557,7 @@ async function handleClosed(octokit, ctx) {
  * to its GitHub page. Bot logins link to the app page, because github.com/<name>[bot] does not resolve.
  */
 function formatGitHubUser(login, users) {
-    const slackId = users?.[login];
+    const slackId = findSlackId(users, login);
     if (slackId)
         return `<@${slackId}>`;
     const botSuffix = "[bot]";

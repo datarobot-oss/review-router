@@ -85525,14 +85525,13 @@ async function handleSchedule(octokit, ctx) {
         const hasReadyLabel = issueLabels.some((l) => (0, router_1.isReadyLabel)(l.name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases));
         if (!hasReadyLabel)
             continue;
-        const hasExternalLabel = issueLabels.some((l) => l.name === router_1.EXTERNAL_CONTRIBUTION_LABEL);
-        if (hasExternalLabel) {
-            core.info(`PR #${issue.number}: External contribution, skipping reminder`);
-            continue;
-        }
         const needsReviewLabels = issueLabels.filter((l) => l.name.startsWith(ctx.inputs.needsReviewPrefix + ":"));
         if (needsReviewLabels.length === 0)
             continue;
+        if (issue.draft) {
+            core.debug(`PR #${issue.number}: Draft, skipping reminder`);
+            continue;
+        }
         const readyAt = await getReadyForReviewTime(octokit, ctx.owner, ctx.repo, issue.number, [
             ctx.inputs.readyLabel,
             ...(ctx.teamsConfig.ready_label_aliases ?? []),
@@ -85543,6 +85542,10 @@ async function handleSchedule(octokit, ctx) {
         }
         if (readyAt > staleThreshold) {
             core.debug(`PR #${issue.number}: Review requested recently (${readyAt.toISOString()}), skipping`);
+            continue;
+        }
+        if (await hasStandingChangesRequest(octokit, ctx.owner, ctx.repo, issue.number)) {
+            core.debug(`PR #${issue.number}: Changes requested, waiting on the author, skipping`);
             continue;
         }
         const ageMs = Date.now() - readyAt.getTime();
@@ -85608,6 +85611,25 @@ async function claimReminder(octokit, ctx, prNumber, readyAt, number) {
     }
     catch (error) {
         core.warning(`Failed to record the reminder for PR #${prNumber}: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+    }
+}
+/**
+ * True when a reviewer's latest standing review requests changes, so the PR waits on its author.
+ * A failed read counts as false: a reminder that may be redundant beats a silent PR.
+ */
+async function hasStandingChangesRequest(octokit, owner, repo, prNumber) {
+    try {
+        const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
+            owner,
+            repo,
+            pull_number: prNumber,
+            per_page: 100,
+        });
+        return [...(0, router_1.standingReviews)(reviews).values()].some((r) => r.state === "CHANGES_REQUESTED");
+    }
+    catch (error) {
+        core.warning(`Failed to read the reviews of PR #${prNumber}: ${error instanceof Error ? error.message : String(error)}`);
         return false;
     }
 }
@@ -85698,6 +85720,7 @@ exports.handleComment = handleComment;
 exports.handleReviewRequested = handleReviewRequested;
 exports.handleDescriptionMentions = handleDescriptionMentions;
 exports.handleAssigned = handleAssigned;
+exports.standingReviews = standingReviews;
 exports.handleReviewedPush = handleReviewedPush;
 exports.handleDequeued = handleDequeued;
 exports.getFileTypeEmojis = getFileTypeEmojis;
@@ -86470,6 +86493,24 @@ async function handleAssigned(octokit, ctx) {
 }
 /** The review states that decide where a reviewer stands. A plain comment review changes nothing. */
 const STANDING_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+/**
+ * Where each reviewer stands, keyed by lowercase login. The API lists reviews oldest first, so
+ * the last standing review of a person wins.
+ */
+function standingReviews(reviews) {
+    const standing = new Map();
+    for (const review of reviews) {
+        const login = review.user?.login;
+        if (!login || !STANDING_STATES.has(review.state))
+            continue;
+        standing.set(login.toLowerCase(), {
+            login,
+            state: review.state,
+            commitId: review.commit_id ?? "",
+        });
+    }
+    return standing;
+}
 function isBotCommit(commit) {
     return commit.author?.type === "Bot" || commit.author?.login?.endsWith("[bot]") === true;
 }
@@ -86509,18 +86550,7 @@ async function handleReviewedPush(octokit, ctx) {
         core.warning(`Failed to read the reviews of PR #${ctx.prNumber}: ${error instanceof Error ? error.message : String(error)}`);
         return;
     }
-    // The API lists reviews oldest first, so the last standing review of a person wins.
-    const standing = new Map();
-    for (const review of reviews) {
-        const login = review.user?.login;
-        if (!login || !STANDING_STATES.has(review.state))
-            continue;
-        standing.set(login.toLowerCase(), {
-            login,
-            state: review.state,
-            commitId: review.commit_id ?? "",
-        });
-    }
+    const standing = standingReviews(reviews);
     const person = formatGitHubUser(ctx.pusher, ctx.teamsConfig.users);
     const icon = iconOf(ctx.teamsConfig, "new_commits");
     const recipients = [];

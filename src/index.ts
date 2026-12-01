@@ -339,6 +339,7 @@ async function run(): Promise<void> {
       prNumber: pr.number,
       author: pr.user?.login ?? "",
       isFork: pr.head?.repo?.full_name !== pr.base?.repo?.full_name,
+      labels: (pr.labels ?? []).map((label: { name: string }) => label.name),
       inputs,
       teamsConfig,
     });

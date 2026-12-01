@@ -1453,6 +1453,7 @@ describe("handleReadyForReview", () => {
       prNumber: 10,
       author: "external-user",
       isFork: true,
+      labels: [],
       inputs: baseInputs,
       teamsConfig: { ...teamsConfig, external_contributors: { auto_label: true } },
     });
@@ -1472,6 +1473,7 @@ describe("handleReadyForReview", () => {
       prNumber: 10,
       author: "external-user",
       isFork: true,
+      labels: [],
       inputs: baseInputs,
       teamsConfig,
     });
@@ -1479,18 +1481,77 @@ describe("handleReadyForReview", () => {
     expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
   });
 
-  it("skips non-fork PRs", async () => {
+  it("adds the ready label to a same-repo PR marked ready", async () => {
+    mockOctokit.rest.issues.addLabels.mockResolvedValue({});
+
     await handleReadyForReview(mockOctokit as any, {
       owner: "org",
       repo: "repo",
       prNumber: 10,
       author: "internal-user",
       isFork: false,
+      labels: ["go"],
       inputs: baseInputs,
-      teamsConfig: { ...teamsConfig, external_contributors: { auto_label: true } },
+      teamsConfig,
+    });
+
+    expect(mockOctokit.rest.issues.addLabels).toHaveBeenCalledWith({
+      owner: "org",
+      repo: "repo",
+      issue_number: 10,
+      labels: ["Ready for Review"],
+    });
+    expect(mockOctokit.rest.repos.getCollaboratorPermissionLevel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the ready label", ["Ready for Review"], undefined],
+    ["an alias of the ready label", ["Review Me"], ["Review Me"]],
+  ])("skips a PR that already has %s", async (_case, labels, aliases) => {
+    await handleReadyForReview(mockOctokit as any, {
+      owner: "org",
+      repo: "repo",
+      prNumber: 10,
+      author: "internal-user",
+      isFork: false,
+      labels,
+      inputs: baseInputs,
+      teamsConfig: { ...teamsConfig, ready_label_aliases: aliases },
     });
 
     expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
+  });
+
+  it("leaves a Dependabot PR to the gate", async () => {
+    await handleReadyForReview(mockOctokit as any, {
+      owner: "org",
+      repo: "repo",
+      prNumber: 10,
+      author: "dependabot[bot]",
+      isFork: false,
+      labels: [],
+      inputs: baseInputs,
+      teamsConfig,
+    });
+
+    expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
+  });
+
+  it("does not throw when adding the label to a same-repo PR fails", async () => {
+    mockOctokit.rest.issues.addLabels.mockRejectedValue(new Error("API error"));
+
+    await expect(
+      handleReadyForReview(mockOctokit as any, {
+        owner: "org",
+        repo: "repo",
+        prNumber: 10,
+        author: "internal-user",
+        isFork: false,
+        labels: [],
+        inputs: baseInputs,
+        teamsConfig,
+      })
+    ).resolves.toBeUndefined();
   });
 
   it("skips ready label for fork PR opened by maintainer", async () => {
@@ -1504,6 +1565,7 @@ describe("handleReadyForReview", () => {
       prNumber: 10,
       author: "maintainer",
       isFork: true,
+      labels: [],
       inputs: baseInputs,
       teamsConfig: { ...teamsConfig, external_contributors: { auto_label: true } },
     });
@@ -1526,6 +1588,7 @@ describe("handleReadyForReview", () => {
       prNumber: 10,
       author: "someone",
       isFork: true,
+      labels: [],
       inputs: baseInputs,
       teamsConfig: { ...teamsConfig, external_contributors: { auto_label: true } },
     });

@@ -766,33 +766,50 @@ export interface ReadyForReviewContext {
   prNumber: number;
   author: string;
   isFork: boolean;
+  /** The names of the labels on the pull request. */
+  labels: string[];
   inputs: ActionInputs;
   teamsConfig: OrgConfig;
 }
 
+/**
+ * Adds the ready label when a draft is marked ready, which routes the PR. A PR from a fork gets
+ * it only when `external_contributors.auto_label` is on and its author has no write access.
+ */
 export async function handleReadyForReview(
   octokit: Octokit,
   ctx: ReadyForReviewContext
 ): Promise<void> {
-  if (!ctx.teamsConfig.external_contributors?.auto_label) {
-    core.info("External contributor auto-label is disabled or not configured");
+  // The gate decides whether a person has to review a Dependabot PR, so a draft toggle must not route it.
+  if (ctx.author === DEPENDABOT_LOGIN) {
+    core.info(`PR #${ctx.prNumber} is from Dependabot, leaving its routing to the gate`);
     return;
   }
 
-  if (!ctx.isFork) {
-    core.info("PR is not from a fork, skipping external contributor auto-label");
+  const alreadyRouted = ctx.labels.some((name) =>
+    isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases)
+  );
+  if (alreadyRouted) {
+    core.info(`PR #${ctx.prNumber} already has a ready label`);
     return;
   }
 
-  const isMaintainer = await isRepoMaintainer(octokit, ctx.owner, ctx.repo, ctx.author);
-  if (isMaintainer) {
-    core.info(
-      `Fork PR #${ctx.prNumber} opened by maintainer @${ctx.author}, skipping external-contribution ready label`
-    );
-    return;
+  if (ctx.isFork) {
+    if (!ctx.teamsConfig.external_contributors?.auto_label) {
+      core.info("External contributor auto-label is disabled or not configured");
+      return;
+    }
+
+    const isMaintainer = await isRepoMaintainer(octokit, ctx.owner, ctx.repo, ctx.author);
+    if (isMaintainer) {
+      core.info(
+        `Fork PR #${ctx.prNumber} opened by maintainer @${ctx.author}, skipping external-contribution ready label`
+      );
+      return;
+    }
   }
 
-  core.info(`Fork PR #${ctx.prNumber} marked ready, adding "${ctx.inputs.readyLabel}" label`);
+  core.info(`PR #${ctx.prNumber} marked ready, adding "${ctx.inputs.readyLabel}" label`);
   try {
     await octokit.rest.issues.addLabels({
       owner: ctx.owner,
@@ -802,7 +819,7 @@ export async function handleReadyForReview(
     });
   } catch (error) {
     core.warning(
-      `Failed to add label to fork PR #${ctx.prNumber}: ${error instanceof Error ? error.message : String(error)}`
+      `Failed to add label to PR #${ctx.prNumber}: ${error instanceof Error ? error.message : String(error)}`
     );
   }
 }

@@ -12,8 +12,6 @@ const HOUR_MS = 60 * 60 * 1000;
 
 export interface PullSnapshot {
   number: number;
-  title: string;
-  url: string;
   body: string;
   isDraft: boolean;
   mergeStateStatus: string;
@@ -32,8 +30,6 @@ const OPEN_PULLS_QUERY = `
         pageInfo { hasNextPage endCursor }
         nodes {
           number
-          title
-          url
           body
           isDraft
           mergeStateStatus
@@ -50,8 +46,6 @@ const OPEN_PULLS_QUERY = `
 
 interface PullNode {
   number: number;
-  title: string;
-  url: string;
   body: string;
   isDraft: boolean;
   mergeStateStatus: string;
@@ -74,8 +68,6 @@ interface OpenPullsPage {
 function toSnapshot(node: PullNode): PullSnapshot {
   return {
     number: node.number,
-    title: node.title,
-    url: node.url,
     body: node.body,
     isDraft: node.isDraft,
     mergeStateStatus: node.mergeStateStatus,
@@ -138,7 +130,7 @@ const STATUS_BY_MERGE_STATE: Record<string, string> = {
   HAS_HOOKS: "It is ready to merge.",
   BEHIND: "It is behind its base branch.",
   DIRTY: "It has conflicts with its base branch.",
-  BLOCKED: "It still needs a required review or check.",
+  BLOCKED: "Branch rules still block the merge, such as a required review or check.",
 };
 
 /**
@@ -232,9 +224,10 @@ async function nudge(
 
 /**
  * Records the nudge number in the ownership comment of the PR and returns true when that nudge is
- * due: the first one for an approval always is, and a later one is while its number is above the
- * recorded one and below the cap. The number is written before the Slack message goes out: a failed write skips the nudge,
- * where the other order would repeat it on every run.
+ * due: the first one for an approval always is, and a later one is while the recorded number is
+ * below its own. Its own number counts up to the third nudge at most, so a run after missed runs
+ * still sends the nudges that went out too few. The number is written before the Slack message goes
+ * out: a failed write skips the nudge, where the other order would repeat it on every run.
  */
 async function claimNudge(
   octokit: Octokit,
@@ -252,7 +245,7 @@ async function claimNudge(
     const recorded = extractNudgeMarker(comment.body);
     if (
       recorded?.approvedAt === approvedAt &&
-      (recorded.number >= number || number >= MAX_NUDGES)
+      recorded.number >= Math.min(number, MAX_NUDGES - 1)
     ) {
       core.debug(`PR #${prNumber}: Merge nudge ${number} already sent, skipping`);
       return false;

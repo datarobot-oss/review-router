@@ -16,8 +16,6 @@ jest.mock("../src/slack");
 
 const pull = (overrides: Partial<PullSnapshot> = {}): PullSnapshot => ({
   number: 1,
-  title: "Add a feature",
-  url: "https://github.com/org/repo/pull/1",
   body: "",
   isDraft: false,
   mergeStateStatus: "CLEAN",
@@ -66,8 +64,6 @@ describe("approvalOf", () => {
 
 const node = (number: number, overrides: object = {}) => ({
   number,
-  title: `PR ${number}`,
-  url: `https://github.com/org/repo/pull/${number}`,
   body: "description",
   isDraft: false,
   mergeStateStatus: "CLEAN",
@@ -116,8 +112,6 @@ describe("fetchOpenPulls", () => {
     expect(await fetch()).toEqual([
       {
         number: 7,
-        title: "PR 7",
-        url: "https://github.com/org/repo/pull/7",
         body: "description",
         isDraft: false,
         mergeStateStatus: "CLEAN",
@@ -174,7 +168,7 @@ describe("nudgeText", () => {
     ["HAS_HOOKS", "It is ready to merge."],
     ["BEHIND", "It is behind its base branch."],
     ["DIRTY", "It has conflicts with its base branch."],
-    ["BLOCKED", "It still needs a required review or check."],
+    ["BLOCKED", "Branch rules still block the merge, such as a required review or check."],
   ])("describes a %s PR for an author who can merge", (state, status) => {
     expect(nudgeText(state, "<@U_BOB>", true)).toBe(`<@U_BOB>, this PR is approved. ${status}`);
   });
@@ -377,6 +371,16 @@ describe("handleApprovedNudges", () => {
       await run(withInterval);
 
       expect(replies()).toEqual([]);
+    });
+
+    it("sends the next nudge when missed runs left fewer than three sent", async () => {
+      serve(approvedPull(1, 42.5));
+      withRecordedNudge("2026-11-08T17:30:00Z", 0);
+
+      await run(withInterval);
+
+      expect(replies()).toHaveLength(2);
+      expect(markers()).toEqual(["<!-- rr:merge-nudge:2026-11-08T17:30:00Z:3 -->"]);
     });
 
     it("sends one nudge for an approval long past the third interval that has none yet", async () => {

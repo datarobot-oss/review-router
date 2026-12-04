@@ -15,6 +15,8 @@ interface LockEntry {
   name: string;
   version: string;
   fromPublicRegistry: boolean;
+  /** True when the entry has a `resolved` URL that is not on the public registry. */
+  resolvedElsewhere: boolean;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -51,6 +53,8 @@ function installedPackages(packages: Record<string, unknown> | undefined): Map<s
       version: entry.version,
       fromPublicRegistry:
         typeof entry.resolved === "string" && entry.resolved.startsWith(PUBLIC_REGISTRY),
+      resolvedElsewhere:
+        typeof entry.resolved === "string" && !entry.resolved.startsWith(PUBLIC_REGISTRY),
     });
   }
   return installed;
@@ -88,6 +92,30 @@ export function changedPackages(base: string | undefined, head: string): LockCha
     changes.push({ name, previous, version, fromPublicRegistry });
   }
   return mergeChanges([changes]);
+}
+
+/** The `@scope/` of a scoped package name, or undefined for an unscoped one. */
+export function packageScope(name: string): string | undefined {
+  return /^@[^/]+\//.exec(name)?.[0];
+}
+
+/**
+ * The names that the installed packages of `head` have when they resolve from another registry
+ * than the public npm registry, each with its `@scope/` when scoped. Counts only an entry whose
+ * `resolved` is a string. Returns an empty set when `head` has no `packages` map. Throws an
+ * Error when `head` isn't JSON.
+ */
+export function resolvedElsewhere(head: string): Set<string> {
+  const names = new Set<string>();
+  for (const { name, resolvedElsewhere: elsewhere } of installedPackages(
+    readPackages(head, "head")
+  ).values()) {
+    if (!elsewhere) continue;
+    names.add(name);
+    const scope = packageScope(name);
+    if (scope) names.add(scope);
+  }
+  return names;
 }
 
 /** Joins lists of changes into one, keeping the first of each name and version pair once. */

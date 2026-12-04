@@ -38,15 +38,18 @@ function fakeDownload(body: Buffer, status = 200) {
 }
 
 describe("isPackageName", () => {
-  it.each(["left-pad", "@scope/pkg", "a.b_c~d", "9lives"])("accepts %j", (name) => {
-    expect(isPackageName(name)).toBe(true);
-  });
+  it.each(["left-pad", "@scope/pkg", "a.b_c~d", "9lives", "JSONStream", "UPPER", "@scope/Mixed"])(
+    "accepts %j",
+    (name) => {
+      expect(isPackageName(name)).toBe(true);
+    }
+  );
 
   it.each([
     "../x",
     "a\nb",
     "pkg\n",
-    "UPPER",
+    "@Scope/x",
     "",
     "@scope",
     "@scope/",
@@ -106,13 +109,43 @@ describe("fetchManifest", () => {
     });
   });
 
-  it("keeps a crafted version inside the registry path", async () => {
+  it.each(["1.0.0-beta.1", "1.0.0+build.5", "1.0.0-rc.1+build.5", "10.20.30"])(
+    "requests the version %j",
+    async (version) => {
+      const fetchFn = fakeRegistry({ ...manifest(), version });
+
+      await fetchManifest("pkg", version, fetchFn);
+
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    "latest",
+    "1.0",
+    "^1.0.0",
+    "v1.0.0",
+    "1.0.0 [x](https://evil.example)",
+    "1.0.0/../../x?y=",
+    "1.0.0\n",
+    "",
+  ])("refuses the version %j before any request", async (version) => {
     const fetchFn = fakeRegistry(manifest());
 
-    await fetchManifest("pkg", "1.0.0/../../x?y=", fetchFn);
+    await expect(fetchManifest("pkg", version, fetchFn)).rejects.toThrow(
+      new Error("The version is not a valid npm version.")
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
 
-    expect(fetchFn.mock.calls[0][0]).toBe(
-      "https://registry.npmjs.org/pkg/1.0.0%2F..%2F..%2Fx%3Fy%3D"
+  it.each([
+    ["version", { version: "9.9.9" }],
+    ["name", { name: "other" }],
+  ])("fails when the manifest has another %s than requested", async (_field, other) => {
+    const fetchFn = fakeRegistry({ ...manifest(), ...other });
+
+    await expect(fetchManifest("pkg", "1.0.0", fetchFn)).rejects.toThrow(
+      "The npm registry returned another package than pkg 1.0.0."
     );
   });
 
@@ -261,6 +294,62 @@ describe("fetchTarball", () => {
     await expect(fetchTarball(manifest({ integrity }), fetchFn)).rejects.toThrow(
       "The tarball of pkg 1.0.0 is larger than 50 MiB."
     );
+  });
+
+  it("stops reading a streamed body without content-length once it passes 50 MiB", async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulled = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        if (pulled <= 60) controller.enqueue(chunk);
+        else controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchFn = jest.fn(
+      async (_url: string, _init: { signal: AbortSignal; redirect: "error" }) => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body,
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      })
+    );
+
+    await expect(fetchTarball(manifest(), fetchFn)).rejects.toThrow(
+      "The tarball of pkg 1.0.0 is larger than 50 MiB."
+    );
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(60);
+  });
+
+  it("reads a streamed body in chunks and checks its sha512", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(TARBALL.subarray(0, 5)));
+        controller.enqueue(new Uint8Array(TARBALL.subarray(5)));
+        controller.close();
+      },
+    });
+    const fetchFn = jest.fn(
+      async (_url: string, _init: { signal: AbortSignal; redirect: "error" }) => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body,
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      })
+    );
+
+    const bytes = await fetchTarball(manifest(), fetchFn);
+
+    expect(bytes.equals(TARBALL)).toBe(true);
   });
 
   it("fails when the manifest has no sha512 integrity", async () => {

@@ -161,6 +161,68 @@ describe("describeDependencyDiffs", () => {
     expect(getContent).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "npm-shrinkwrap.json",
+    "bun.lock",
+    "bun.lockb",
+    "web/yarn.lock",
+  ])("also checks the named bumps when the pull request changes %s", async (other) => {
+    const { octokit } = fakeOctokit({
+      "base1:a/package-lock.json": lockfile({
+        "node_modules/left-pad": entry("left-pad", "1.0.0"),
+      }),
+      "head1:a/package-lock.json": lockfile({
+        "node_modules/left-pad": entry("left-pad", "1.1.0"),
+      }),
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["a/package-lock.json", other]),
+      [dep("is-odd", "1.0.0", "1.1.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(headings(report)).toEqual([
+      "### `left-pad` 1.0.0 → 1.1.0",
+      "### `is-odd` 1.0.0 → 1.1.0",
+    ]);
+    expect(core.info).toHaveBeenCalledTimes(1);
+    expect(core.info).toHaveBeenCalledWith(
+      expect.stringContaining(`"${other}" not used (not a package-lock.json)`)
+    );
+  });
+
+  it.each(["yarn.lock.md", "my-yarn.lock", "docs/pnpm-lock.yaml.txt", "package.json"])(
+    "does not add the named bumps for %s",
+    async (other) => {
+      const { octokit } = fakeOctokit({
+        "base1:a/package-lock.json": lockfile({
+          "node_modules/left-pad": entry("left-pad", "1.0.0"),
+        }),
+        "head1:a/package-lock.json": lockfile({
+          "node_modules/left-pad": entry("left-pad", "1.1.0"),
+        }),
+      });
+
+      const report = await describeDependencyDiffs(
+        octokit,
+        "o",
+        "r",
+        pull(["a/package-lock.json", other]),
+        [dep("is-odd", "1.0.0", "1.1.0")],
+        { fetchFn: emptyRegistry() }
+      );
+
+      expect(headings(report)).toEqual(["### `left-pad` 1.0.0 → 1.1.0"]);
+      expect(core.info).not.toHaveBeenCalled();
+    }
+  );
+
   it("falls back to the named bumps for a lockfile without packages", async () => {
     const version1 = JSON.stringify({ lockfileVersion: 1, dependencies: {} });
     const { octokit } = fakeOctokit({
@@ -179,6 +241,47 @@ describe("describeDependencyDiffs", () => {
 
     expect(headings(report)).toEqual(["### `a` 1.0.0 → 1.1.0"]);
   });
+
+  it.each([
+    ["scope", "@corp/a", "@corp/b", "corp"],
+    ["name", "internal", "internal", "internal"],
+  ])(
+    "does not check a named bump that shares its %s with a package a lockfile resolves from another registry",
+    async (_case, resolved, named, fragment) => {
+      const privateEntry = {
+        version: "1.0.0",
+        resolved: `https://npm.corp.example/${resolved}/-/pkg-1.0.0.tgz`,
+      };
+      const version1 = JSON.stringify({ lockfileVersion: 1, dependencies: {} });
+      const fetchFn = emptyRegistry();
+      const { octokit } = fakeOctokit({
+        "base1:a/package-lock.json": lockfile({
+          [`node_modules/${resolved}`]: privateEntry,
+          "node_modules/p": entry("p", "1.0.0"),
+        }),
+        "head1:a/package-lock.json": lockfile({
+          [`node_modules/${resolved}`]: privateEntry,
+          "node_modules/p": entry("p", "1.1.0"),
+        }),
+        "base1:b/package-lock.json": version1,
+        "head1:b/package-lock.json": version1,
+      });
+
+      const report = await describeDependencyDiffs(
+        octokit,
+        "o",
+        "r",
+        pull(["a/package-lock.json", "b/package-lock.json"]),
+        [dep(named, "1.0.0", "1.1.0"), dep("left-pad", "1.0.0", "1.1.0")],
+        { fetchFn }
+      );
+
+      const urls = fetchFn.mock.calls.map(([url]) => url);
+      expect(urls.filter((url) => url.includes(fragment))).toEqual([]);
+      expect(headings(report)).toEqual(["### `p` 1.0.0 → 1.1.0", "### `left-pad` 1.0.0 → 1.1.0"]);
+      expect(report).toContain(`Not checked, not from the public npm registry: \`${named}\`.`);
+    }
+  );
 
   it("falls back to the named bumps when a lockfile read fails for another reason than 404", async () => {
     const { octokit } = fakeOctokit({

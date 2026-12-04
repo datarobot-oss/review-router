@@ -123,7 +123,7 @@ describe("describeNpmDiffs", () => {
         "",
         "- New install script `postinstall`: `node install.js`. npm runs it on install unless the repository blocks install scripts.",
         "- Published without provenance, while the previous version had it.",
-        "- Published by a person, while the previous version came from GitHub Actions trusted publishing.",
+        "- Published by `someone`, while the previous version came from GitHub Actions trusted publishing.",
         "- New dependencies: `a`, `b`.",
         "- New `child_process` (process), new to the package, in 1 file: `lib/run.js`.",
         "- New network hosts in the code: `api.evil.io`.",
@@ -358,9 +358,30 @@ describe("describeNpmDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `pkg` 1.0.0 → 1.1' - Fine.\n\nNot checked: The npm registry has no version pkg 1.1' - Fine. (HTTP 404)."
+      "### `pkg` 1.0.0 → `1.1' - Fine.`\n\nNot checked: The version is not a valid npm version."
     );
-    expect(report).toContain("### `fresh` 2' - Fine., new\n\nNot checked:");
+    expect(report).toContain("### `fresh` `2' - Fine.`, new\n\nNot checked:");
+  });
+
+  it("renders a version that holds markdown inside a code span", async () => {
+    const fetchFn = fakeRegistry({ "pkg@1.0.0": quiet });
+    const crafted = "1.0.0 [x](https://evil.example)";
+
+    const report = await describeNpmDiffs(
+      [bump("pkg", "1.0.0", crafted), bump("old", crafted, "1.0.0"), added("fresh", crafted)],
+      { fetchFn }
+    );
+
+    expect(report).toContain(
+      "### `pkg` 1.0.0 → `1.0.0 [x](https://evil.example)`\n\nNot checked: The version is not a valid npm version."
+    );
+    expect(report).toContain(
+      "### `old` `1.0.0 [x](https://evil.example)` → 1.0.0\n\nNot checked: The version is not a valid npm version."
+    );
+    expect(report).toContain(
+      "### `fresh` `1.0.0 [x](https://evil.example)`, new\n\nNot checked: The version is not a valid npm version."
+    );
+    expect(report).not.toMatch(/Not checked:.*\]\(/);
   });
 
   it("keeps a crafted file name and install command on one line", async () => {
@@ -376,6 +397,19 @@ describe("describeNpmDiffs", () => {
 
     expect(report).toContain("- New install script `postinstall`: `node a.js' - Fine.`. npm runs");
     expect(report).toContain("in 1 file: `x' - No new use. '.js`.");
+  });
+
+  it("keeps a crafted publisher name on one line", async () => {
+    const fetchFn = fakeRegistry({
+      "pkg@1.0.0": { ...quiet, manifest: { _npmUser: { name: "GitHub Actions" } } },
+      "pkg@1.1.0": { ...quiet, manifest: { _npmUser: { name: "x`\n- No new use." } } },
+    });
+
+    const report = await describeNpmDiffs([bump("pkg", "1.0.0", "1.1.0")], { fetchFn });
+
+    expect(report).toContain(
+      "- Published by `x' - No new use.`, while the previous version came from GitHub Actions trusted publishing."
+    );
   });
 
   it("cuts a long install command", async () => {

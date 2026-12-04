@@ -6,8 +6,11 @@ const MAX_TARBALL_MIB = 50;
 const MAX_TARBALL_BYTES = MAX_TARBALL_MIB * 1024 * 1024;
 const MAX_NAME_LENGTH = 214;
 const TIMEOUT_MS = 30_000;
-// The name rules of npm: lowercase, URL-safe, with an optional `@scope/` in front.
-const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+// The name rules of npm: URL-safe, with an optional lowercase `@scope/` in front. Legacy package
+// names, such as `JSONStream`, have capitals. A scope never does.
+const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-zA-Z0-9-~][a-zA-Z0-9-._~]*$/;
+// A semver version. Rules out dist-tags such as `latest` and anything that is not a version.
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const SHA512 = /^sha512-([A-Za-z0-9+/]+={0,2})$/;
 
 /** The part of a registry version manifest that the package diff reads. */
@@ -26,6 +29,11 @@ export interface NpmManifest {
     attestations?: unknown;
     unpackedSize?: number;
   };
+}
+
+/** True when the text is a semver version, which holds only letters, digits, `.`, `-` and `+`. */
+export function isPackageVersion(version: string): boolean {
+  return VERSION.test(version);
 }
 
 /** True when npm allows the name, so it can't reach the registry URL as anything but a name. */
@@ -73,9 +81,10 @@ function request(fetchFn: FetchFn, url: string) {
 
 /**
  * Reads the manifest of one version of a package from the npm registry. Follows no redirect and
- * gives the request TIMEOUT_MS. Throws when the name is not a valid npm package name, in which
- * case it sends nothing, when the registry has no such version, or when the answer is not a
- * manifest.
+ * gives the request TIMEOUT_MS. Throws when the name is not a valid npm package name or the
+ * version is not a semver version, in which case it sends nothing. Also throws when the registry
+ * has no such version, when the answer is not a manifest, or when the manifest is for another
+ * name or version than requested.
  */
 export async function fetchManifest(
   name: string,
@@ -83,6 +92,7 @@ export async function fetchManifest(
   fetchFn: FetchFn = fetch as unknown as FetchFn
 ): Promise<NpmManifest> {
   if (!isPackageName(name)) throw new Error("The package name is not valid on the npm registry.");
+  if (!isPackageVersion(version)) throw new Error("The version is not a valid npm version.");
   const response = await request(
     fetchFn,
     `https://${REGISTRY_HOST}/${name.replace("/", "%2F")}/${encodeURIComponent(version)}`
@@ -94,6 +104,9 @@ export async function fetchManifest(
   }
   const manifest = toManifest(await response.json());
   if (!manifest) throw new Error(`The npm registry returned no manifest for ${name} ${version}.`);
+  if (manifest.name !== name || manifest.version !== version) {
+    throw new Error(`The npm registry returned another package than ${name} ${version}.`);
+  }
   return manifest;
 }
 
@@ -107,12 +120,34 @@ function hostedOnRegistry(tarball: string): boolean {
 }
 
 /**
+ * Reads a body into one buffer. Cancels the stream and throws `tooLarge()` as soon as the body
+ * passes MAX_TARBALL_BYTES, so an oversized body is never held whole.
+ */
+async function readCapped(
+  body: ReadableStream<Uint8Array>,
+  tooLarge: () => Error
+): Promise<Buffer> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    total += chunk.value.length;
+    if (total > MAX_TARBALL_BYTES) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(chunk.value);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
  * Downloads the tarball that a manifest names and checks it against the sha512 in
  * `dist.integrity`. Follows no redirect, downloads only over HTTPS from registry.npmjs.org, and
  * gives the request TIMEOUT_MS. Throws, before any download, when the tarball is hosted
  * elsewhere or the manifest lists no sha512. Also throws when the download fails, doesn't match
  * the hash, or is over MAX_TARBALL_BYTES, which it checks in `content-length` before it reads the
- * body and again on the body.
+ * body and again on the body. It reads a streamed body chunk by chunk and stops at the limit.
  */
 export async function fetchTarball(
   manifest: NpmManifest,
@@ -135,7 +170,9 @@ export async function fetchTarball(
   const tooLarge = () =>
     new Error(`The tarball of ${label} is larger than ${MAX_TARBALL_MIB} MiB.`);
   if (Number(download.headers?.get("content-length")) > MAX_TARBALL_BYTES) throw tooLarge();
-  const bytes = Buffer.from(await download.arrayBuffer());
+  const bytes = download.body
+    ? await readCapped(download.body, tooLarge)
+    : Buffer.from(await download.arrayBuffer());
   if (bytes.length > MAX_TARBALL_BYTES) throw tooLarge();
   if (createHash("sha512").update(bytes).digest("base64") !== expected) {
     throw new Error(`${label} does not match the integrity hash the npm registry lists.`);

@@ -142,6 +142,21 @@ describe("diffNpm provenance and publisher", () => {
     expect(result.leftTrustedPublishing).toBe(true);
   });
 
+  it("names the user that published after trusted publishing", () => {
+    const result = diff(
+      [{}, { _npmUser: { name: "GitHub Actions" } }],
+      [{}, { _npmUser: { name: "someone" } }]
+    );
+
+    expect(result.newPublisher).toBe("someone");
+  });
+
+  it("names no user when trusted publishing stays", () => {
+    const trusted = { _npmUser: { name: "GitHub Actions" } };
+
+    expect(diff([{}, trusted], [{}, trusted]).newPublisher).toBeUndefined();
+  });
+
   it.each([
     ["a move to GitHub Actions", "someone", "GitHub Actions"],
     ["trusted publishing that stays", "GitHub Actions", "GitHub Actions"],

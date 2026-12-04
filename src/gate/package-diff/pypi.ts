@@ -19,6 +19,8 @@ export type FetchFn = (
   status: number;
   /** Present on a real response. A fake may leave it out. */
   headers?: { get(name: string): string | null };
+  /** Present on a real response. A reader that finds it can stop a download part way. */
+  body?: ReadableStream<Uint8Array> | null;
   json: () => Promise<unknown>;
   arrayBuffer: () => Promise<ArrayBuffer>;
 }>;

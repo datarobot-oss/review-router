@@ -1,7 +1,7 @@
 import { code, count, listed, plain, plural, sentence, startClock } from "./format";
 import { LockChange } from "./lockfile";
 import { diffNpm, hasFacts, NpmDiff, snapshotNpm } from "./npm-diff";
-import { fetchManifest, fetchTarball } from "./npm-registry";
+import { fetchManifest, fetchTarball, isPackageVersion } from "./npm-registry";
 import { FetchFn } from "./pypi";
 import { DescribeOptions } from "./report";
 
@@ -17,6 +17,11 @@ function size(bytes: number): string {
   return bytes < MIB
     ? `${count(Math.max(1, Math.round(bytes / KIB)))} KiB`
     : `${(bytes / MIB).toFixed(1)} MiB`;
+}
+
+/** A version as it can stand in a line of markdown: as it is when semver, else a code span. */
+function versionText(version: string): string {
+  return isPackageVersion(version) ? version : code(version);
 }
 
 function shortened(command: string): string {
@@ -51,9 +56,10 @@ function renderDiff(diff: NpmDiff): string[] {
   if (diff.provenanceLost) {
     lines.push("- Published without provenance, while the previous version had it.");
   }
-  if (diff.leftTrustedPublishing) {
+  if (diff.newPublisher !== undefined) {
     lines.push(
-      "- Published by a person, while the previous version came from GitHub Actions trusted publishing."
+      `- Published by ${code(diff.newPublisher)}, while the previous version came from ` +
+        "GitHub Actions trusted publishing."
     );
   }
   if (diff.newDependencies.length > 0) {
@@ -144,8 +150,8 @@ export async function describeNpmDiffs(
     const heading =
       `### ${code(change.name)} ` +
       (change.previous === undefined
-        ? `${plain(change.version)}, new`
-        : `${plain(change.previous)} → ${plain(change.version)}`);
+        ? `${versionText(change.version)}, new`
+        : `${versionText(change.previous)} → ${versionText(change.version)}`);
     let body: string[];
     try {
       checkTime();

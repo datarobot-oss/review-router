@@ -46,6 +46,13 @@ describe("scanScript uses", () => {
     ["eval(code)", ["eval"]],
     ['new Function("a", "return a")', ["new Function"]],
     ['require("net"); require("net"); eval(a); eval(b)', ["net", "eval"]],
+    ['require(/* webpackIgnore: true */ "child_process")', ["child_process"]],
+    ['require(/* a */ /* b */ "net")', ["net"]],
+    ['require(// c\n"net")', ["net"]],
+    ['import /* c */ "net"', ["net"]],
+    ['import x from /* c */ "net"', ["net"]],
+    ['import x from // c\n"net"', ["net"]],
+    ['export * from /* c */ "net"', ["net"]],
   ])("finds the uses of `%s`", (source, expected) => {
     expect([...scanScript(source).uses]).toEqual(expected);
   });
@@ -56,6 +63,8 @@ describe("scanScript uses", () => {
     'require("fs")',
     'require("./net")',
     'require("@scope/net")',
+    'require(/* "net" */ name)',
+    'import x from /* "net" */ "./x"',
     'x.require("net")',
     'require.resolve("net")',
     "obj.eval(x)",
@@ -79,6 +88,9 @@ describe("scanScript hosts", () => {
     ['"https://203.0.113.9/x"', ["203.0.113.9"]],
     ['"see https://docs.site.dev."', ["docs.site.dev"]],
     ['"https://a.dev/x https://b.dev/y"', ["a.dev", "b.dev"]],
+    ['"https://[2606:4700::1111]/x"', ["[2606:4700::1111]"]],
+    ['"http://[2606:4700::ABCD]:8080/x"', ["[2606:4700::abcd]"]],
+    ['"https://user@[2606:4700::1111]/x"', ["[2606:4700::1111]"]],
   ])("finds the hosts in `%s`", (source, expected) => {
     expect([...scanScript(source).hosts]).toEqual(expected);
   });
@@ -96,6 +108,9 @@ describe("scanScript hosts", () => {
     "`https://api.${domain}/x`",
     "`https://${host}/x`",
     '"https://"',
+    "`https://[${host}]/x`",
+    '"https://[2606:4700::1111/x"',
+    '"https://[not an address]/x"',
     '"ftp://files.site.dev"',
     "// https://comment.site.dev",
     "const url = 1",

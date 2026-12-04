@@ -45,6 +45,8 @@ export interface NpmDiff {
   installScripts: { name: string; command: string; changed: boolean }[];
   provenanceLost: boolean;
   leftTrustedPublishing: boolean;
+  /** The npm user that published the new version, set when `leftTrustedPublishing` is true. */
+  newPublisher?: string;
   newDependencies: string[];
   newUses: NewUse[];
   newHosts: string[];
@@ -155,16 +157,19 @@ export function diffNpm(before: NpmSnapshot | undefined, after: NpmSnapshot): Np
     (a, b) => Number(b.newToPackage) - Number(a.newToPackage) || a.use.localeCompare(b.use)
   );
 
+  const leftTrustedPublishing =
+    old.publisher === TRUSTED_PUBLISHER &&
+    after.publisher !== undefined &&
+    after.publisher !== TRUSTED_PUBLISHER;
+
   return {
     isNew: before === undefined,
     installScripts: [...after.installScripts]
       .filter(([name, command]) => old.installScripts.get(name) !== command)
       .map(([name, command]) => ({ name, command, changed: old.installScripts.has(name) })),
     provenanceLost: old.provenance && !after.provenance,
-    leftTrustedPublishing:
-      old.publisher === TRUSTED_PUBLISHER &&
-      after.publisher !== undefined &&
-      after.publisher !== TRUSTED_PUBLISHER,
+    leftTrustedPublishing,
+    newPublisher: leftTrustedPublishing ? after.publisher : undefined,
     newDependencies: [...after.dependencies].filter(absent(old.dependencies)).sort(),
     newUses,
     newHosts: [...after.hosts].filter(absent(old.hosts)).sort(),

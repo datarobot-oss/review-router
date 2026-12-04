@@ -1,4 +1,9 @@
-import { changedPackages, LockChange, mergeChanges } from "../../../src/gate/package-diff/lockfile";
+import {
+  changedPackages,
+  LockChange,
+  mergeChanges,
+  resolvedElsewhere,
+} from "../../../src/gate/package-diff/lockfile";
 
 const REGISTRY = "https://registry.npmjs.org";
 
@@ -194,6 +199,72 @@ describe("changedPackages", () => {
   it("fails with a plain message for a base that isn't JSON", () => {
     expect(() => changedPackages("{", lockfile({}))).toThrow(
       "The base package-lock.json is not valid JSON."
+    );
+  });
+});
+
+describe("resolvedElsewhere", () => {
+  const corp = (name: string, over: object = {}) => ({
+    version: "1.0.0",
+    resolved: `https://npm.corp.example/${name}/-/${name.split("/").pop()}-1.0.0.tgz`,
+    ...over,
+  });
+
+  it("holds the name and the scope of a scoped package resolved from another registry", () => {
+    const head = lockfile({ "node_modules/@corp/a": corp("@corp/a") });
+
+    expect(resolvedElsewhere(head)).toEqual(new Set(["@corp/a", "@corp/"]));
+  });
+
+  it("holds the name of an unscoped package resolved from another registry", () => {
+    const head = lockfile({ "node_modules/internal": corp("internal") });
+
+    expect(resolvedElsewhere(head)).toEqual(new Set(["internal"]));
+  });
+
+  it("takes the name of an aliased package from its name field", () => {
+    const head = lockfile({ "node_modules/short": corp("real", { name: "@corp/real" }) });
+
+    expect(resolvedElsewhere(head)).toEqual(new Set(["@corp/real", "@corp/"]));
+  });
+
+  it("leaves out a package resolved from the public registry", () => {
+    const head = lockfile({ "node_modules/a": entry("a", "1.0.0") });
+
+    expect(resolvedElsewhere(head)).toEqual(new Set());
+  });
+
+  it("leaves out an entry that has no resolved URL", () => {
+    const head = lockfile({
+      "node_modules/a": { version: "1.0.0" },
+      "node_modules/b": { version: "1.0.0", resolved: 7 },
+    });
+
+    expect(resolvedElsewhere(head)).toEqual(new Set());
+  });
+
+  it("leaves out the root, links and entries outside node_modules", () => {
+    const head = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "root", version: "1.0.0", resolved: "https://npm.corp.example/root.tgz" },
+        "node_modules/link": { resolved: "packages/link", link: true },
+        "packages/app": corp("app"),
+      },
+    });
+
+    expect(resolvedElsewhere(head)).toEqual(new Set());
+  });
+
+  it("is empty for a lockfile without a packages map", () => {
+    expect(resolvedElsewhere(JSON.stringify({ lockfileVersion: 1, dependencies: {} }))).toEqual(
+      new Set()
+    );
+  });
+
+  it("fails with a plain message for a head that isn't JSON", () => {
+    expect(() => resolvedElsewhere("<<<<<<< HEAD")).toThrow(
+      "The head package-lock.json is not valid JSON."
     );
   });
 });

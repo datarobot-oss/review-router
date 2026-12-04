@@ -26,10 +26,13 @@ const IDENTIFIERS = new Set([
   "PropertyName",
   "PropertyDefinition",
 ]);
+const COMMENTS = new Set(["LineComment", "BlockComment"]);
 const OBFUSCATED_NAME = /^_0x[0-9a-f]{4,}$/;
-// A host ends at the first character that can't belong to it, but not before `${` or a further
-// label, which mean the template builds the rest of the host at run time.
-const URL_HOST = /https?:\/\/(?:[^\s/@"'`\\]*@)?([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?![\w${-]|\.[\w$])/gi;
+// A host is a name or a bracketed IPv6 literal. A name ends at the first character that can't
+// belong to it, but not before `${` or a further label, which mean the template builds the rest
+// of the host at run time.
+const URL_HOST =
+  /https?:\/\/(?:[^\s/@"'`\\]*@)?(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?![\w${-]|\.[\w$])/gi;
 // Hosts that are reserved for examples and tests, with their subdomains.
 const RESERVED_HOSTS = [
   "localhost",
@@ -45,7 +48,10 @@ const RESERVED_HOSTS = [
 export interface ScriptScan {
   /** Capability uses: a module name such as `child_process`, `eval` or `new Function`. */
   uses: Set<string>;
-  /** Hosts of `http` and `https` URLs in string and template literals, in lower case. */
+  /**
+   * Hosts of `http` and `https` URLs in string and template literals, in lower case. An IPv6
+   * host keeps its brackets.
+   */
   hosts: Set<string>;
   /** True when the file has an identifier that looks like `_0x3f2a`. */
   obfuscated: boolean;
@@ -76,10 +82,26 @@ function isReserved(host: string): boolean {
   return RESERVED_HOSTS.some((reserved) => host === reserved || host.endsWith(`.${reserved}`));
 }
 
+/** The node before `node` among its siblings that is not a comment, or null. */
+function previousCode(node: SyntaxNode): SyntaxNode | null {
+  let sibling = node.prevSibling;
+  while (sibling && COMMENTS.has(sibling.name)) sibling = sibling.prevSibling;
+  return sibling;
+}
+
+/** The first argument of a call: the first node of its `ArgList` that is no `(` or comment. */
+function firstArgument(args: SyntaxNode | null): SyntaxNode | null {
+  let argument = args?.firstChild ?? null;
+  while (argument && (argument.name === "(" || COMMENTS.has(argument.name))) {
+    argument = argument.nextSibling;
+  }
+  return argument;
+}
+
 /** The module that `import ... from "x"`, `import "x"` and `export ... from "x"` name. */
 function declaredSpecifier(declaration: SyntaxNode, source: string): string | undefined {
   for (let child = declaration.firstChild; child; child = child.nextSibling) {
-    if (child.name === "String" && ["from", "import"].includes(child.prevSibling?.name ?? "")) {
+    if (child.name === "String" && ["from", "import"].includes(previousCode(child)?.name ?? "")) {
       return literalText(child, source);
     }
   }
@@ -107,9 +129,7 @@ export function scanScript(source: string): ScriptScan {
         const name = callee?.name === "VariableName" ? source.slice(callee.from, callee.to) : "";
         if (name === "eval") scan.uses.add("eval");
         if (name === "require") {
-          addModule(
-            literalText(ref.node.getChild("ArgList")?.firstChild?.nextSibling ?? null, source)
-          );
+          addModule(literalText(firstArgument(ref.node.getChild("ArgList")), source));
         }
       } else if (ref.name === "NewExpression") {
         const callee = ref.node.getChild("VariableName");

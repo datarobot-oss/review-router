@@ -1,12 +1,20 @@
 import * as core from "@actions/core";
 import { Octokit } from "../../types";
 import { DependencyFacts } from "../dependabot";
-import { changedPackages, LockChange, mergeChanges } from "./lockfile";
+import {
+  changedPackages,
+  LockChange,
+  mergeChanges,
+  packageScope,
+  resolvedElsewhere,
+} from "./lockfile";
 import { describeNpmDiffs } from "./npm-report";
 import { describePackageDiffs, DescribeOptions } from "./report";
 
 const NPM_ECOSYSTEM = "npm_and_yarn";
 const LOCKFILE = /(^|\/)package-lock\.json$/;
+// Lockfiles that the diff doesn't read. A changed one can hold bumps that package-lock.json lacks.
+const OTHER_LOCKFILE = /(^|\/)(yarn\.lock|pnpm-lock\.yaml|npm-shrinkwrap\.json|bun\.lockb?)$/;
 // One lockfile costs two API calls, and a pull request that changes more is not a normal bump.
 const MAX_LOCKFILES = 10;
 
@@ -38,8 +46,11 @@ async function readContent(
   return data as unknown as string;
 }
 
-/** The changes of one lockfile, or why they can't be told. */
-type LockfileRead = { changes: LockChange[] } | { unused: string };
+/**
+ * The changes of one lockfile and the names it resolves from another registry, or why the
+ * changes can't be told.
+ */
+type LockfileRead = { changes: LockChange[]; elsewhere: Set<string> } | { unused: string };
 
 /**
  * Reads the changes of one lockfile between the base and the head of the pull request. A
@@ -71,23 +82,32 @@ async function readLockfile(
   }
   try {
     const changes = changedPackages(base, head);
-    return changes ? { changes } : { unused: "no packages map" };
+    return changes
+      ? { changes, elsewhere: resolvedElsewhere(head) }
+      : { unused: "no packages map" };
   } catch {
     return { unused: "invalid JSON" };
   }
 }
 
-/** The bumps Dependabot names, as lockfile changes. Without a lockfile, the registry is unknown. */
-function namedBumps(dependencies: DependencyFacts[]): LockChange[] {
+/**
+ * The bumps Dependabot names, as lockfile changes. A bump whose name or `@scope/` is in
+ * `elsewhere` isn't from the public registry. Without a lockfile that says otherwise, the
+ * registry is unknown, so a bump counts as public.
+ */
+function namedBumps(dependencies: DependencyFacts[], elsewhere: Set<string>): LockChange[] {
   return dependencies
     .filter((dep) => dep.ecosystem === NPM_ECOSYSTEM && dep.previous && dep.version)
     .filter((dep) => dep.previous !== dep.version)
-    .map((dep) => ({
-      name: dep.name,
-      previous: dep.previous,
-      version: dep.version as string,
-      fromPublicRegistry: true,
-    }));
+    .map((dep) => {
+      const scope = packageScope(dep.name);
+      return {
+        name: dep.name,
+        previous: dep.previous,
+        version: dep.version as string,
+        fromPublicRegistry: !elsewhere.has(dep.name) && !(scope && elsewhere.has(scope)),
+      };
+    });
 }
 
 function logUnused(path: string, reason: string): void {
@@ -109,11 +129,14 @@ async function npmChanges(
   const reads = await Promise.all(
     lockfiles.slice(0, MAX_LOCKFILES).map((path) => readLockfile(octokit, owner, repo, pull, path))
   );
+  const others = [...new Set(pull.files.filter((file) => OTHER_LOCKFILE.test(file)))].sort();
   const changes: LockChange[][] = [];
-  let unused = lockfiles.length === 0;
+  const elsewhere = new Set<string>();
+  let unused = lockfiles.length === 0 || others.length > 0;
   reads.forEach((read, index) => {
     if ("changes" in read) {
       changes.push(read.changes);
+      read.elsewhere.forEach((name) => elsewhere.add(name));
     } else {
       unused = true;
       logUnused(lockfiles[index], read.unused);
@@ -123,17 +146,21 @@ async function npmChanges(
     unused = true;
     logUnused(path, `over the limit of ${MAX_LOCKFILES} lockfiles`);
   }
-  return mergeChanges(unused ? [...changes, namedBumps(dependencies)] : changes);
+  for (const path of others) logUnused(path, "not a package-lock.json");
+  return mergeChanges(unused ? [...changes, namedBumps(dependencies, elsewhere)] : changes);
 }
 
 /**
  * Describes what changed inside the packages that a Dependabot pull request bumps: the pip and
  * uv packages Dependabot names, and every npm package that the changed `package-lock.json` files
- * add or move to another version. Reads at most MAX_LOCKFILES lockfiles, in path order. Falls back
- * to the npm bumps Dependabot names for a lockfile that can't be read or has no `packages` map,
- * for a lockfile over the cap, and when no lockfile changed. Logs each lockfile it doesn't use
- * with the reason. Returns the Python and npm sections as markdown joined by a blank line, or
- * undefined when neither has one. Never throws.
+ * add or move to another version. Reads at most MAX_LOCKFILES lockfiles, in path order. Also
+ * checks the npm bumps Dependabot names for a lockfile that can't be read or has no `packages`
+ * map, for a lockfile over the cap, when no `package-lock.json` changed, and when the pull
+ * request changes a `yarn.lock`, `pnpm-lock.yaml`, `npm-shrinkwrap.json`, `bun.lock` or
+ * `bun.lockb`. Skips a named bump whose name or `@scope/` a lockfile that it read resolves from
+ * another registry. Logs each lockfile it doesn't use with the reason. Returns the Python and
+ * npm sections as markdown joined by a blank line, or undefined when neither has one. Never
+ * throws.
  */
 export async function describeDependencyDiffs(
   octokit: Octokit,

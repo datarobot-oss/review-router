@@ -95,7 +95,7 @@ export async function fetchManifest(
   if (!isPackageVersion(version)) throw new Error("The version is not a valid npm version.");
   const response = await request(
     fetchFn,
-    `https://${REGISTRY_HOST}/${name.replace("/", "%2F")}/${encodeURIComponent(version)}`
+    `https://${REGISTRY_HOST}/${name.replaceAll("/", "%2F")}/${encodeURIComponent(version)}`
   );
   if (!response.ok) {
     throw new Error(

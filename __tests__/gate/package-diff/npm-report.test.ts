@@ -44,7 +44,7 @@ function fakeRegistry(releases: Record<string, Release>) {
     const tarball = `https://registry.npmjs.org/${name}/-/${name.split("/").pop()}-${version}.tgz`;
     const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
     tarballs.set(tarball, bytes);
-    documents.set(`https://registry.npmjs.org/${name.replace("/", "%2F")}/${version}`, {
+    documents.set(`https://registry.npmjs.org/${name.replaceAll("/", "%2F")}/${version}`, {
       name,
       version,
       ...manifest,
@@ -287,6 +287,60 @@ describe("describeNpmDiffs", () => {
 
     expect(report).toContain(
       "12 packages changed with nothing to report: `p0`, `p1`, `p2`, `p3`, `p4`, `p5`, `p6`, `p7`, `p8`, `p9` and 2 more."
+    );
+  });
+
+  it("compares only the head version of a package that moved from another registry", async () => {
+    const fetchFn = fakeRegistry({
+      "@corp/x@1.1.0": {
+        files: { "index.js": "module.exports = 1;" },
+        manifest: { scripts: { postinstall: "node install.js" } },
+      },
+    });
+    const change: LockChange = {
+      name: "@corp/x",
+      previous: "1.0.0",
+      version: "1.1.0",
+      fromPublicRegistry: true,
+      previousElsewhere: true,
+    };
+
+    const report = await describeNpmDiffs([change], { fetchFn });
+
+    expect(report).toContain(
+      [
+        "### `@corp/x` 1.0.0 → 1.1.0",
+        "",
+        "- Moved to the public npm registry from another registry, so the previous version is not compared.",
+        "- Install script `postinstall`: `node install.js`. npm runs it on install unless the repository blocks install scripts.",
+        "- JavaScript files: 1.",
+      ].join("\n")
+    );
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
+      "https://registry.npmjs.org/@corp%2Fx/1.1.0",
+      "https://registry.npmjs.org/@corp/x/-/x-1.1.0.tgz",
+    ]);
+  });
+
+  it("reports the move from another registry of a package whose head version it could not check", async () => {
+    const fetchFn = fakeRegistry({});
+    const change: LockChange = {
+      name: "@corp/x",
+      previous: "1.0.0",
+      version: "1.1.0",
+      fromPublicRegistry: true,
+      previousElsewhere: true,
+    };
+
+    const report = await describeNpmDiffs([change], { fetchFn });
+
+    expect(report).toContain(
+      [
+        "### `@corp/x` 1.0.0 → 1.1.0",
+        "",
+        "- Moved to the public npm registry from another registry, so the previous version is not compared.",
+        "Not checked: The npm registry has no version @corp/x 1.1.0 (HTTP 404).",
+      ].join("\n")
     );
   });
 

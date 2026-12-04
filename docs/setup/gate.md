@@ -136,7 +136,7 @@ For each package, the gate downloads the registry manifest and the tarball of th
 
 The gate reads the tarballs as data and runs no package code. It parses `.js`, `.cjs` and `.mjs` files with a JavaScript parser and writes nothing to disk. It checks each download against the `sha512` integrity hash in the manifest, never follows a redirect, and refuses a tarball that `registry.npmjs.org` doesn't host. It checks the declared download size before it reads the body, and it stops reading a body once it passes 50 MiB.
 
-The gate checks only the packages that the lockfile resolves from `https://registry.npmjs.org/`. It lists any other package as not checked and sends nothing about it to the registry, so the name of a private package doesn't leave the repository.
+The gate checks only the packages that the lockfile resolves from `https://registry.npmjs.org/`. It lists any other package as not checked and sends nothing about it to the registry, so the name of a private package doesn't leave the repository. When the base lockfile resolved the previous version from another registry, the gate doesn't download that version and reports the move.
 
 The npm diff covers at most 30 packages per pull request and reports the rest as not checked. It shares the five-minute limit with the Python diff. The gate doesn't read a tarball over 50 MiB, a script over 2 MiB, or a tarball with more than 20,000 entries or more than 100 MiB of files. The diff names each script whose uses it couldn't check because the script was too large to read. It also names each script of the new version that doesn't fully parse, except a script that failed to parse in the previous version too.
 

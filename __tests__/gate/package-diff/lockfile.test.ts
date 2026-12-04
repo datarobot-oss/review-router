@@ -76,6 +76,35 @@ describe("changedPackages", () => {
     expect(changedPackages(undefined, head)?.map((c) => c.fromPublicRegistry)).toEqual([false]);
   });
 
+  it("marks a previous version that the base resolved from another registry", () => {
+    const base = lockfile({
+      "node_modules/@corp/x": {
+        version: "1.0.0",
+        resolved: "https://npm.corp.example/@corp/x/-/x-1.0.0.tgz",
+      },
+    });
+    const head = lockfile({ "node_modules/@corp/x": entry("@corp/x", "1.1.0") });
+
+    expect(changedPackages(base, head)).toEqual([
+      {
+        name: "@corp/x",
+        previous: "1.0.0",
+        version: "1.1.0",
+        fromPublicRegistry: true,
+        previousElsewhere: true,
+      },
+    ]);
+  });
+
+  it("does not mark a previous version from a base entry without a resolved URL", () => {
+    const base = lockfile({ "node_modules/a": { version: "1.0.0" } });
+    const head = lockfile({ "node_modules/a": entry("a", "1.1.0") });
+
+    expect(changedPackages(base, head)).toStrictEqual([
+      { name: "a", previous: "1.0.0", version: "1.1.0", fromPublicRegistry: true },
+    ]);
+  });
+
   it("leaves out the root entry, links, workspace folders and unchanged packages", () => {
     const base = lockfile({ "node_modules/same": entry("same", "1.0.0") });
     const head = lockfile({

@@ -10,6 +10,8 @@ const MAX_NAMES = 10;
 const MAX_FILES = 3;
 // A `preinstall` line can hold a whole obfuscated payload. The first part says what it does.
 const MAX_COMMAND_CHARS = 300;
+const MOVED_REGISTRY_LINE =
+  "- Moved to the public npm registry from another registry, so the previous version is not compared.";
 const KIB = 1024;
 const MIB = 1024 * KIB;
 
@@ -117,8 +119,9 @@ async function describeChange(
   fetchFn: FetchFn | undefined,
   checkTime: () => void
 ): Promise<NpmDiff> {
+  const previous = change.previousElsewhere ? undefined : change.previous;
   const [before, after] = await Promise.all([
-    change.previous === undefined ? undefined : download(change.name, change.previous, fetchFn),
+    previous === undefined ? undefined : download(change.name, previous, fetchFn),
     download(change.name, change.version, fetchFn),
   ]);
   return diffNpm(
@@ -131,9 +134,11 @@ async function describeChange(
  * Describes what changed inside each npm package that a lockfile adds or moves to another
  * version, from the manifests and tarballs on the public npm registry. Checks at most
  * MAX_PACKAGES packages per call, and only those that the lockfile resolves from the public
- * registry. Stops before the next package, or the next file of a package, once the time limit
- * shared with the Python diff has passed. Returns markdown for the check details, or undefined
- * when the list is empty. Never throws: a package that can't be checked gets its reason instead.
+ * registry. Doesn't download a previous version that the base lockfile resolved from another
+ * registry: diffs the new version alone and says so, even when that check fails. Stops before the
+ * next package, or the next file of a package, once the time limit shared with the Python diff
+ * has passed. Returns markdown for the check details, or undefined when the list is empty. Never
+ * throws: a package that can't be checked gets its reason instead.
  */
 export async function describeNpmDiffs(
   changes: LockChange[],
@@ -165,6 +170,7 @@ export async function describeNpmDiffs(
       const reason = error instanceof Error ? error.message : String(error);
       body = [`Not checked: ${sentence(plain(reason))}`];
     }
+    if (change.previousElsewhere) body.unshift(MOVED_REGISTRY_LINE);
     sections.push([heading, "", ...body].join("\n"));
   }
 

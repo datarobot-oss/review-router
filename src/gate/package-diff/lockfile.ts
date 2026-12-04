@@ -9,6 +9,11 @@ export interface LockChange {
   version: string;
   /** True when the lockfile resolves the package from the public npm registry. */
   fromPublicRegistry: boolean;
+  /**
+   * Set when the base copy that gave `previous` has a `resolved` URL that is not on the public
+   * registry.
+   */
+  previousElsewhere?: true;
 }
 
 interface LockEntry {
@@ -65,9 +70,10 @@ function installedPackages(packages: Record<string, unknown> | undefined): Map<s
  * version that `base` has for the package anywhere in its tree counts as unchanged. The previous
  * version is the one at the same place in the tree. Else, when `base` has the package anywhere,
  * it is the hoisted copy at `node_modules/<name>`, or the first copy in key order. Only a name
- * that `base` lacks entirely is new. Treats a missing `base`, or one without a `packages` map, as
- * empty. Returns undefined when `head` has no `packages` map, as in lockfile version 1, so the
- * caller can fall back. Throws an Error when a lockfile isn't JSON.
+ * that `base` lacks entirely is new. Sets `previousElsewhere` on a change whose previous version
+ * comes from a base copy that resolves from another registry. Treats a missing `base`, or one
+ * without a `packages` map, as empty. Returns undefined when `head` has no `packages` map, as in
+ * lockfile version 1, so the caller can fall back. Throws an Error when a lockfile isn't JSON.
  */
 export function changedPackages(base: string | undefined, head: string): LockChange[] | undefined {
   const headPackages = readPackages(head, "head");
@@ -86,10 +92,12 @@ export function changedPackages(base: string | undefined, head: string): LockCha
     const samePlace = before.get(key);
     const hoisted = before.get(`node_modules/${name}`);
     const previous =
-      (samePlace?.name === name ? samePlace : undefined)?.version ??
-      (hoisted?.name === name ? hoisted : undefined)?.version ??
-      copies[0]?.version;
-    changes.push({ name, previous, version, fromPublicRegistry });
+      (samePlace?.name === name ? samePlace : undefined) ??
+      (hoisted?.name === name ? hoisted : undefined) ??
+      copies[0];
+    const change: LockChange = { name, previous: previous?.version, version, fromPublicRegistry };
+    if (previous?.resolvedElsewhere) change.previousElsewhere = true;
+    changes.push(change);
   }
   return mergeChanges([changes]);
 }

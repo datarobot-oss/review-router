@@ -1,28 +1,24 @@
 import { DependencyFacts } from "../dependabot";
 import { diffSnapshots, PackageDiff, snapshotWheel } from "./diff";
+import {
+  code,
+  count,
+  listed,
+  plain,
+  plural,
+  resetPackageDiffClock,
+  sentence,
+  startClock,
+} from "./format";
 import { FetchFn, fetchWheel } from "./pypi";
+
+// Callers that reset the shared clock import it from here.
+export { resetPackageDiffClock };
 
 const PYPI_ECOSYSTEMS = new Set(["pip", "uv"]);
 const MAX_PACKAGES = 10;
-// Far more than a real package needs. With the downloads in flight and one file's parse on top,
-// a run still ends well inside the 10-minute job timeout of the setup guide.
-const TIME_LIMIT_MS = 300_000;
-const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
 const MAX_NAMES = 10;
 const MAX_FILES = 3;
-// Names and paths come from package authors. Keeping them on one line inside a code span stops
-// them from adding lines to the report, such as a forged "No new ... use".
-// eslint-disable-next-line no-control-regex -- matching control characters is the purpose.
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
-
-// One deadline for all calls in the process, so the package diffs of a sweep share one time
-// budget.
-let runDeadline: number | undefined;
-
-/** Forgets the deadline of earlier calls. Only tests need it: a run is one process. */
-export function resetPackageDiffClock(): void {
-  runDeadline = undefined;
-}
 
 export interface DescribeOptions {
   fetchFn?: FetchFn;
@@ -33,31 +29,6 @@ interface Bump {
   name: string;
   previous: string;
   version: string;
-}
-
-function count(value: number): string {
-  return value.toLocaleString("en-US");
-}
-
-function plural(value: number, one: string, many: string): string {
-  return `${count(value)} ${value === 1 ? one : many}`;
-}
-
-function plain(text: string): string {
-  return text.replace(CONTROL_CHARACTERS, " ").replace(/`/g, "'");
-}
-
-function code(text: string): string {
-  return `\`${plain(text)}\``;
-}
-
-function listed(items: string[], limit: number): string {
-  const shown = items.slice(0, limit).map(code).join(", ");
-  return items.length > limit ? `${shown} and ${count(items.length - limit)} more` : shown;
-}
-
-function sentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
 function bumpsToCheck(dependencies: DependencyFacts[]): Bump[] {
@@ -158,12 +129,7 @@ export async function describePackageDiffs(
 ): Promise<string | undefined> {
   const bumps = bumpsToCheck(dependencies);
   if (bumps.length === 0) return undefined;
-  const now = options.now ?? Date.now;
-  runDeadline ??= now() + TIME_LIMIT_MS;
-  const deadline = runDeadline;
-  const checkTime = () => {
-    if (now() > deadline) throw new Error(TIME_LIMIT_REASON);
-  };
+  const checkTime = startClock(options.now ?? Date.now);
 
   const sections: string[] = [];
   for (const bump of bumps.slice(0, MAX_PACKAGES)) {

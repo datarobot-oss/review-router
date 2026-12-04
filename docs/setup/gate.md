@@ -105,9 +105,9 @@ A policy file with an error leaves the repository in the gate with no family. Ap
 
 ### Package diff
 
-For a Dependabot pull request that updates pip or uv packages, the gate adds a package diff to the details of the `Bouncer` result. The diff is a report: it doesn't change the decision.
+For a Dependabot pull request that updates pip, uv or npm packages, the gate adds a package diff to the details of the `Bouncer` result. The diff is a report: it doesn't change the decision. The details hold one section for each ecosystem.
 
-For each package, the gate downloads the wheel of the previous and of the new version from PyPI and compares them:
+For each pip or uv package, the gate downloads the wheel of the previous and of the new version from PyPI and compares them:
 
 - **Public API**. Functions and classes defined in a module, and the methods of those classes, that the new version removes or adds, or whose parameters change. Names that start with `_` don't count, except `__init__`. Nothing in a module or package whose name starts with `_` counts, so a name that `__init__.py` imports from a private module isn't part of the diff.
 - **New capability uses**. A use is an import of a process, network, native code or deserialization module, such as `subprocess`, `socket`, `requests`, `ctypes` or `pickle`. A call to `eval`, `exec`, `compile`, `__import__` or an `os` process function such as `os.system` is also a use. The diff lists the files that make a use in the new version but not in the previous one, and marks a use that is new to the package. A use counts as new to the package only when the gate read every Python file of the previous version.
@@ -120,6 +120,25 @@ The diff covers at most 10 packages per pull request. Five minutes after its fir
 A package that the gate can't check shows the reason instead of a diff, for example a package that isn't on PyPI. For a package from a private index, the gate looks up the same name on PyPI. The name and versions reach PyPI. If PyPI has a public package of that name, the gate compares that package instead.
 
 The gate's Python parser recovers from syntax it doesn't know. The diff names each file that didn't fully parse and leaves its definitions out of the comparison.
+
+For a Dependabot pull request that updates npm packages, the gate reads `package-lock.json` at the base and at the head of the pull request through the GitHub API. It checks each package that the lockfile adds or moves to another version, not only the packages that Dependabot names. A grouped pull request that changes lockfiles in several directories is read lockfile by lockfile, and a package that changes in more than one is checked once. If the base branch moved after Dependabot opened the pull request, the head lockfile differs from the base lockfile in packages that the pull request doesn't change, and the diff checks those packages too.
+
+The gate reads at most 10 changed lockfiles per pull request, in path order. If the pull request changes no `package-lock.json`, or a lockfile can't be read, isn't valid JSON, has no `packages` map (lockfile version 1) or is over the limit of 10, the gate also checks the bumps that Dependabot names. It does the same if the pull request changes a `yarn.lock`, `pnpm-lock.yaml`, `npm-shrinkwrap.json`, `bun.lock` or `bun.lockb` file, which the gate doesn't read. The job log names each lockfile that the gate doesn't use and says why. The gate doesn't check a named bump if a lockfile that it read resolves a package with the same name, or in the same scope, from another registry. Without such a lockfile the gate can't tell which registry a package comes from, so it assumes the public one. If the package comes from a private registry, its name and versions reach the public registry, the same as in the Python diff.
+
+For each package, the gate downloads the registry manifest and the tarball of the previous and of the new version from `registry.npmjs.org` and compares them. A package that is new to the lockfile has no previous version, so the diff lists every fact of the package and always gives it a heading. Any other package with nothing to report appears only in one summary line. A copy of a package that the base lockfile already has, for example a nested copy at a new version, is compared with that copy:
+
+- **Install scripts**. A `preinstall`, `install` or `postinstall` script that the new version adds, or whose command changes. The diff says which of the two. npm 12 blocks install scripts of dependencies unless a repository allows them. The report matters most for repositories on an older npm and for packages that a repository allows.
+- **Provenance and publisher**. A version that has no provenance while the previous version had it. A version that another npm user publishes while the previous version came from GitHub Actions trusted publishing. The diff names the user.
+- **New dependencies**. Names in `dependencies` or `optionalDependencies` that the previous version doesn't list.
+- **New capability uses**. A use is a `require`, `import` or `import()` of a process, network or dynamic code module: `child_process`, `cluster`, `worker_threads`, `net`, `http`, `https`, `http2`, `dgram`, `tls`, `dns` or `vm`, with or without the `node:` prefix. A call to `eval` or `new Function` is also a use. The diff lists the files that make a use in the new version but not in the previous one, and marks a use that is new to the package. A use counts as new to the package only when the gate read every script of the previous version.
+- **New network hosts**. Hosts of `http` and `https` URLs in the string and template literals of the code. Hosts that are reserved for examples and tests, such as `localhost`, `example.com` and names that end in `.test`, don't count.
+- **Obfuscated and native code**. New files that hold `_0x` identifiers, and new `.node` and `.wasm` files.
+
+The gate reads the tarballs as data and runs no package code. It parses `.js`, `.cjs` and `.mjs` files with a JavaScript parser and writes nothing to disk. It checks each download against the `sha512` integrity hash in the manifest, never follows a redirect, and refuses a tarball that `registry.npmjs.org` doesn't host. It checks the declared download size before it reads the body, and it stops reading a body once it passes 50 MiB.
+
+The gate checks only the packages that the lockfile resolves from `https://registry.npmjs.org/`. It lists any other package as not checked and sends nothing about it to the registry, so the name of a private package doesn't leave the repository. When the base lockfile resolved the previous version from another registry, the gate doesn't download that version and reports the move.
+
+The npm diff covers at most 30 packages per pull request and reports the rest as not checked. It shares the five-minute limit with the Python diff. The gate doesn't read a tarball over 50 MiB, a script over 2 MiB, or a tarball with more than 20,000 entries or more than 100 MiB of files. The diff names each script whose uses it couldn't check because the script was too large to read. It also names each script of the new version that doesn't fully parse, except a script that failed to parse in the previous version too.
 
 The gate builds the diff after it posts a new result, so the diff never delays the result. A later run that finds no change builds the diff only when the result has none yet, for example because adding it failed. If the diff fails, the gate logs a warning and leaves the result as it is.
 

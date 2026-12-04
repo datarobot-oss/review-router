@@ -13,6 +13,7 @@ const NON_PUSH_ACTIVITIES = new Set(["branch_deletion"]);
 export interface PullRequestFacts {
   facts: GateFacts;
   baseRef: string;
+  baseSha: string;
   state: string;
 }
 
@@ -166,6 +167,7 @@ export async function collectFacts(
 
   return {
     baseRef: pr.base.ref,
+    baseSha: pr.base.sha,
     state: pr.state,
     facts: {
       author: pr.user?.login ?? "",

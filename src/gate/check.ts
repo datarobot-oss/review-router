@@ -1,3 +1,4 @@
+import * as core from "@actions/core";
 import { withRunLink } from "../checks";
 import { Octokit } from "../types";
 import { GateDecision } from "./decide";
@@ -14,6 +15,9 @@ const EXTERNAL_ID_PREFIX = "rr-gate:";
  * the pinned ruleset still waits for.
  */
 const APP_EXTERNAL_ID_PREFIX = "rr-gate-app:";
+/** GitHub rejects a check run whose details text is longer. */
+const MAX_TEXT_LENGTH = 65_535;
+const CUT_NOTE = "\n\nThe details were cut to fit the check run.";
 
 /** The decision as the check run records it. The external id carries the reason for dedupe. */
 function stateOf(
@@ -37,8 +41,11 @@ function stateOf(
  * new run per change keeps the history readable, and a required check follows the latest run.
  * With an appId, only the runs of that App count as the latest, so another App's result can't
  * stand in for this one's. Throws a GateAppMismatchError when the new run was created by another
- * App than the one named, since the dedupe would then never see the gate's own runs. Returns
- * whether a run was posted.
+ * App than the one named, since the dedupe would then never see the gate's own runs. After a
+ * post, adds the markdown from `details` to the run, so slow details never hold the result back.
+ * When the latest run already shows the same state but has no details, for example because adding
+ * them failed before, adds them to that run. A failure there only logs a warning. Returns whether
+ * a run was posted.
  */
 export async function postGateCheck(
   octokit: Octokit,
@@ -47,7 +54,8 @@ export async function postGateCheck(
   headSha: string,
   decision: GateDecision,
   runUrl?: string,
-  appId?: number
+  appId?: number,
+  details?: () => Promise<string | undefined>
 ): Promise<boolean> {
   const { status, conclusion, externalId } = stateOf(decision, appId);
   const { data } = await octokit.rest.checks.listForRef({
@@ -58,9 +66,23 @@ export async function postGateCheck(
     filter: "latest",
     ...(appId === undefined ? {} : { app_id: appId }),
   });
+  const output = {
+    title: decision.title,
+    summary: `${withRunLink(decision.summary, runUrl)}\n\n[How the Bouncer works](${GATE_DOCS_URL})`,
+  };
   const [latest] = data.check_runs;
   if (latest?.status === status && latest.conclusion === (conclusion ?? null)) {
-    if (latest.external_id === externalId) return false;
+    if (latest.external_id === externalId) {
+      if (details && !latest.output?.text) {
+        // Keep the posted title and summary: the summary links to the run that decided.
+        const posted = {
+          title: latest.output?.title ?? output.title,
+          summary: latest.output?.summary ?? output.summary,
+        };
+        await addDetails(octokit, owner, repo, latest.id, posted, details);
+      }
+      return false;
+    }
   }
 
   const created = await octokit.rest.checks.create({
@@ -72,15 +94,43 @@ export async function postGateCheck(
     ...(conclusion ? { conclusion: conclusion as "success" | "action_required" } : {}),
     external_id: externalId,
     details_url: GATE_DOCS_URL,
-    output: {
-      title: decision.title,
-      summary: `${withRunLink(decision.summary, runUrl)}\n\n[How the Bouncer works](${GATE_DOCS_URL})`,
-    },
+    output,
   });
   if (appId !== undefined && created.data?.app?.id !== appId) {
     throw new GateAppMismatchError(appId, created.data?.app?.id);
   }
+  if (details) await addDetails(octokit, owner, repo, created.data.id, output, details);
   return true;
+}
+
+/** Adds the markdown from `details` to a run, cut to fit. A failure only logs a warning. */
+async function addDetails(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  checkRunId: number,
+  output: { title: string; summary: string },
+  details: () => Promise<string | undefined>
+): Promise<void> {
+  try {
+    const full = await details();
+    const text =
+      full && full.length > MAX_TEXT_LENGTH
+        ? full.slice(0, MAX_TEXT_LENGTH - CUT_NOTE.length) + CUT_NOTE
+        : full;
+    if (text) {
+      await octokit.rest.checks.update({
+        owner,
+        repo,
+        check_run_id: checkRunId,
+        output: { ...output, text },
+      });
+    }
+  } catch (error) {
+    core.warning(
+      `Could not add the details to the Bouncer result: ${error instanceof Error ? error.message : error}`
+    );
+  }
 }
 
 /**

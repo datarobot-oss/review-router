@@ -6,6 +6,7 @@ import { decideGate, GateDecision } from "./decide";
 import { Enrollment, loadEnrollment } from "./enroll";
 import { GateAppMismatchError } from "./errors";
 import { collectFacts, currentHead } from "./facts";
+import { describePackageDiffs } from "./package-diff/report";
 
 const PULL_ACTIONS = new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
 const REVIEW_ACTIONS = new Set(["submitted", "dismissed"]);
@@ -162,7 +163,20 @@ async function gatePull(
       core.info(`#${number}: ${decision.conclusion} (${decision.reason}), not posted`);
       return decision;
     }
-    const posted = await postGateCheck(octokit, owner, repo, sha, decision, runUrl, ref.appId);
+    // A queue entry's result sits on the queue commit, where no reviewer reads a report.
+    const { dependencies } = found.facts;
+    const details =
+      !queueSha && dependencies.length > 0 ? () => describePackageDiffs(dependencies) : undefined;
+    const posted = await postGateCheck(
+      octokit,
+      owner,
+      repo,
+      sha,
+      decision,
+      runUrl,
+      ref.appId,
+      details
+    );
     core.info(
       `#${number}: ${decision.conclusion} (${decision.reason})${posted ? "" : ", unchanged"}`
     );

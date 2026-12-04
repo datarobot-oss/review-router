@@ -4,6 +4,7 @@ import { hasGateCheck, postGateCheck } from "../../src/gate/check";
 import { collectFacts, currentHead } from "../../src/gate/facts";
 import { loadEnrollment } from "../../src/gate/enroll";
 import { GateFacts } from "../../src/gate/decide";
+import { describePackageDiffs } from "../../src/gate/package-diff/report";
 import * as core from "@actions/core";
 import { Octokit } from "../../src/types";
 
@@ -11,6 +12,7 @@ jest.mock("@actions/core");
 jest.mock("../../src/gate/check");
 jest.mock("../../src/gate/facts");
 jest.mock("../../src/gate/enroll");
+jest.mock("../../src/gate/package-diff/report");
 
 const REF = { owner: "o", repo: "r", runUrl: "https://run" };
 const repository = { default_branch: "main" };
@@ -204,6 +206,7 @@ describe("runGate", () => {
       "h1",
       expect.objectContaining({ conclusion: "action_required" }),
       "https://run",
+      undefined,
       undefined
     );
   });
@@ -217,6 +220,7 @@ describe("runGate", () => {
       "h1",
       expect.objectContaining({ reason: "needs-approval", pending: true }),
       "https://run",
+      undefined,
       undefined
     );
   });
@@ -234,6 +238,51 @@ describe("runGate", () => {
     const decision = jest.mocked(postGateCheck).mock.calls[0][4];
     expect(decision).toEqual(expect.objectContaining({ conclusion: "action_required" }));
     expect(decision).not.toHaveProperty("pending");
+  });
+
+  it("hands the package diff of the listed dependencies to the check as details", async () => {
+    const dependencies = [
+      {
+        name: "pypdf",
+        ecosystem: "pip",
+        dependencyType: "direct:production",
+        previous: "1.0",
+        version: "1.1",
+      },
+    ];
+    jest.mocked(collectFacts).mockResolvedValue(found({ facts: { ...humanFacts, dependencies } }));
+    jest.mocked(describePackageDiffs).mockResolvedValue("## Package diff");
+
+    await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
+    const details = jest.mocked(postGateCheck).mock.calls[0][7];
+
+    expect(await details?.()).toBe("## Package diff");
+    expect(describePackageDiffs).toHaveBeenCalledWith(dependencies);
+  });
+
+  it("adds no details to a merge queue entry", async () => {
+    const dependencies = [
+      {
+        name: "pypdf",
+        ecosystem: "pip",
+        dependencyType: "direct:production",
+        previous: "1.0",
+        version: "1.1",
+      },
+    ];
+    jest.mocked(collectFacts).mockResolvedValue(found({ facts: { ...humanFacts, dependencies } }));
+    const event = {
+      eventName: "merge_group",
+      action: "checks_requested",
+      payload: {
+        repository,
+        merge_group: { head_sha: "q1", head_ref: "refs/heads/gh-readonly-queue/main/pr-44-abc" },
+      },
+    };
+
+    await runGate(fakeOctokit() as unknown as Octokit, event, REF);
+
+    expect(jest.mocked(postGateCheck).mock.calls[0][7]).toBeUndefined();
   });
 
   it("does not mark a failure to read the pull request as pending", async () => {
@@ -442,6 +491,7 @@ describe("runGate", () => {
       "q1",
       expect.anything(),
       "https://run",
+      undefined,
       undefined
     );
     expect(currentHead).not.toHaveBeenCalled();
@@ -497,6 +547,7 @@ describe("runGate", () => {
       "h1",
       expect.objectContaining({ conclusion: "action_required" }),
       "https://run",
+      undefined,
       undefined
     );
   });
@@ -730,7 +781,8 @@ describe("runGate", () => {
         "h1",
         expect.anything(),
         "https://run",
-        4242
+        4242,
+        undefined
       );
     });
 
@@ -828,6 +880,7 @@ describe("runGate", () => {
       "h1",
       expect.objectContaining({ summary: expect.stringContaining("bad yaml") }),
       "https://run",
+      undefined,
       undefined
     );
   });
@@ -855,6 +908,7 @@ describe("runGate", () => {
         summary: "@bob approved the current commit.",
       }),
       "https://run",
+      undefined,
       undefined
     );
   });

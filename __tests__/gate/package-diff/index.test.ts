@@ -1,9 +1,15 @@
+import * as core from "@actions/core";
 import { DependencyFacts } from "../../../src/gate/dependabot";
 import { describeDependencyDiffs } from "../../../src/gate/package-diff";
 import { resetPackageDiffClock } from "../../../src/gate/package-diff/format";
 import { Octokit } from "../../../src/types";
 
-beforeEach(() => resetPackageDiffClock());
+jest.mock("@actions/core");
+
+beforeEach(() => {
+  resetPackageDiffClock();
+  jest.mocked(core.info).mockClear();
+});
 
 type FetchInit = { signal: AbortSignal; redirect: "error" };
 
@@ -223,6 +229,141 @@ describe("describeDependencyDiffs", () => {
     );
 
     expect(headings(report)).toEqual(["### `a` 1.0.0 → 1.1.0"]);
+  });
+
+  it("reads at most ten lockfiles, in path order, and falls back to the named bumps for the rest", async () => {
+    const paths = Array.from(
+      { length: 12 },
+      (_, index) => `d${String(index).padStart(2, "0")}/package-lock.json`
+    );
+    const { octokit, getContent } = fakeOctokit(
+      Object.fromEntries(
+        paths.flatMap((path) => [
+          [`base1:${path}`, lockfile({})],
+          [`head1:${path}`, lockfile({ "node_modules/p": entry("p", "1.0.0") })],
+        ])
+      )
+    );
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull([...paths].reverse()),
+      [dep("a", "1.0.0", "1.1.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect([...new Set(getContent.mock.calls.map(([params]) => params.path))]).toEqual(
+      paths.slice(0, 10)
+    );
+    expect(headings(report)).toEqual(["### `p` 1.0.0, new", "### `a` 1.0.0 → 1.1.0"]);
+    expect(jest.mocked(core.info).mock.calls).toEqual([
+      [
+        expect.stringContaining(
+          '"d10/package-lock.json" not used (over the limit of 10 lockfiles)'
+        ),
+      ],
+      [
+        expect.stringContaining(
+          '"d11/package-lock.json" not used (over the limit of 10 lockfiles)'
+        ),
+      ],
+    ]);
+  });
+
+  it("reads exactly ten lockfiles without the fallback", async () => {
+    const paths = Array.from({ length: 10 }, (_, index) => `d${index}/package-lock.json`);
+    const { octokit } = fakeOctokit(
+      Object.fromEntries(
+        paths.flatMap((path) => [
+          [`base1:${path}`, lockfile({})],
+          [`head1:${path}`, lockfile({ "node_modules/p": entry("p", "1.0.0") })],
+        ])
+      )
+    );
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(paths),
+      [dep("a", "1.0.0", "1.1.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(headings(report)).toEqual(["### `p` 1.0.0, new"]);
+    expect(core.info).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a head that fails with a status",
+      { "head1:web/package-lock.json": Object.assign(new Error("Server Error"), { status: 500 }) },
+      "unreadable (HTTP 500)",
+    ],
+    [
+      "a head that fails without a status",
+      { "head1:web/package-lock.json": new Error("socket hang up") },
+      "unreadable)",
+    ],
+    ["a head that is gone", {}, "unreadable (HTTP 404)"],
+    ["a head that isn't JSON", { "head1:web/package-lock.json": "<<<<<<< HEAD" }, "invalid JSON"],
+    [
+      "a head without a packages map",
+      { "head1:web/package-lock.json": JSON.stringify({ lockfileVersion: 1 }) },
+      "no packages map",
+    ],
+  ])("logs the path and the reason for %s", async (_case, lockfiles, reason) => {
+    const { octokit } = fakeOctokit({ "base1:web/package-lock.json": lockfile({}), ...lockfiles });
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["web/package-lock.json"]),
+      [dep("a", "1.0.0", "1.1.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(core.info).toHaveBeenCalledTimes(1);
+    expect(core.info).toHaveBeenCalledWith(
+      expect.stringContaining(`"web/package-lock.json" not used (${reason}`)
+    );
+  });
+
+  it("logs no lockfile content or error message", async () => {
+    const { octokit } = fakeOctokit({
+      "base1:package-lock.json": lockfile({}),
+      "head1:package-lock.json": '{"secret": "token-123" ',
+      "base1:web/package-lock.json": lockfile({}),
+      "head1:web/package-lock.json": Object.assign(new Error("token-456"), { status: 502 }),
+    });
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["package-lock.json", "web/package-lock.json"]),
+      [dep("a", "1.0.0", "1.1.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    const logged = jest.mocked(core.info).mock.calls.join("\n");
+    expect(logged).toContain("invalid JSON");
+    expect(logged).not.toMatch(/token-|secret/);
+  });
+
+  it("keeps a crafted lockfile path on one log line", async () => {
+    const path = "x\n::error::forged/package-lock.json";
+    const { octokit } = fakeOctokit({ [`base1:${path}`]: lockfile({}), [`head1:${path}`]: "{" });
+
+    await describeDependencyDiffs(octokit, "o", "r", pull([path]), [dep("a", "1.0.0", "1.1.0")], {
+      fetchFn: emptyRegistry(),
+    });
+
+    const [line] = jest.mocked(core.info).mock.calls[0];
+    expect(line).not.toContain("\n");
   });
 
   it("reads a lockfile missing at base as empty", async () => {

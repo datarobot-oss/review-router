@@ -207,6 +207,62 @@ describe("fetchTarball", () => {
     );
   });
 
+  it("refuses a tarball whose content-length is over 50 MiB without reading the body", async () => {
+    const arrayBuffer = jest.fn(async () => new ArrayBuffer(0));
+    const fetchFn = jest.fn(
+      async (_url: string, _init: { signal: AbortSignal; redirect: "error" }) => ({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) => (name === "content-length" ? String(50 * 1024 * 1024 + 1) : null),
+        },
+        json: async () => ({}),
+        arrayBuffer,
+      })
+    );
+
+    await expect(fetchTarball(manifest(), fetchFn)).rejects.toThrow(
+      "The tarball of pkg 1.0.0 is larger than 50 MiB."
+    );
+    expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it("reads the body when the content-length is within the limit", async () => {
+    const fetchFn = jest.fn(
+      async (_url: string, _init: { signal: AbortSignal; redirect: "error" }) => ({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) => (name === "content-length" ? String(TARBALL.length) : null),
+        },
+        json: async () => ({}),
+        arrayBuffer: async () => new Uint8Array(TARBALL).buffer,
+      })
+    );
+
+    const bytes = await fetchTarball(manifest(), fetchFn);
+
+    expect(bytes.equals(TARBALL)).toBe(true);
+  });
+
+  it("checks the size of the body when the response has no content-length", async () => {
+    const body = Buffer.alloc(50 * 1024 * 1024 + 1);
+    const integrity = `sha512-${createHash("sha512").update(body).digest("base64")}`;
+    const fetchFn = jest.fn(
+      async (_url: string, _init: { signal: AbortSignal; redirect: "error" }) => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({}),
+        arrayBuffer: async () => new Uint8Array(body).buffer,
+      })
+    );
+
+    await expect(fetchTarball(manifest({ integrity }), fetchFn)).rejects.toThrow(
+      "The tarball of pkg 1.0.0 is larger than 50 MiB."
+    );
+  });
+
   it("fails when the manifest has no sha512 integrity", async () => {
     const fetchFn = fakeDownload(TARBALL);
 

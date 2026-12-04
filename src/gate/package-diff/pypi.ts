@@ -17,6 +17,8 @@ export type FetchFn = (
 ) => Promise<{
   ok: boolean;
   status: number;
+  /** Present on a real response. A fake may leave it out. */
+  headers?: { get(name: string): string | null };
   json: () => Promise<unknown>;
   arrayBuffer: () => Promise<ArrayBuffer>;
 }>;

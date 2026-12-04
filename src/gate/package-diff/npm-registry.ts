@@ -110,8 +110,9 @@ function hostedOnRegistry(tarball: string): boolean {
  * Downloads the tarball that a manifest names and checks it against the sha512 in
  * `dist.integrity`. Follows no redirect, downloads only over HTTPS from registry.npmjs.org, and
  * gives the request TIMEOUT_MS. Throws, before any download, when the tarball is hosted
- * elsewhere or the manifest lists no sha512. Also throws when the download fails, is over
- * MAX_TARBALL_BYTES, or doesn't match the hash.
+ * elsewhere or the manifest lists no sha512. Also throws when the download fails, doesn't match
+ * the hash, or is over MAX_TARBALL_BYTES, which it checks in `content-length` before it reads the
+ * body and again on the body.
  */
 export async function fetchTarball(
   manifest: NpmManifest,
@@ -131,10 +132,11 @@ export async function fetchTarball(
   if (!download.ok) {
     throw new Error(`Downloading the tarball of ${label} failed (HTTP ${download.status}).`);
   }
+  const tooLarge = () =>
+    new Error(`The tarball of ${label} is larger than ${MAX_TARBALL_MIB} MiB.`);
+  if (Number(download.headers?.get("content-length")) > MAX_TARBALL_BYTES) throw tooLarge();
   const bytes = Buffer.from(await download.arrayBuffer());
-  if (bytes.length > MAX_TARBALL_BYTES) {
-    throw new Error(`The tarball of ${label} is larger than ${MAX_TARBALL_MIB} MiB.`);
-  }
+  if (bytes.length > MAX_TARBALL_BYTES) throw tooLarge();
   if (createHash("sha512").update(bytes).digest("base64") !== expected) {
     throw new Error(`${label} does not match the integrity hash the npm registry lists.`);
   }

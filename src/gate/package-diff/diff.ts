@@ -60,7 +60,7 @@ export interface PackageDiff {
 /**
  * Reads the facts of a wheel without running any of its code. Calls `beforeEachFile`, when
  * given, before it parses each Python file, so the caller can stop the read by throwing. Throws
- * a WheelError, or what `beforeEachFile` throws.
+ * a ZipError, or what `beforeEachFile` throws.
  */
 export function snapshotWheel(archive: Buffer, beforeEachFile?: () => void): PackageSnapshot {
   const wheel = readWheel(archive);

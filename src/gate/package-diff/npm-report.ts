@@ -1,0 +1,185 @@
+import { code, count, listed, plain, plural, sentence, startClock } from "./format";
+import { LockChange } from "./lockfile";
+import { diffNpm, hasFacts, NpmDiff, snapshotNpm } from "./npm-diff";
+import { fetchManifest, fetchTarball } from "./npm-registry";
+import { FetchFn } from "./pypi";
+import { DescribeOptions } from "./report";
+
+const MAX_PACKAGES = 30;
+const MAX_NAMES = 10;
+const MAX_FILES = 3;
+// A `preinstall` line can hold a whole obfuscated payload. The first part says what it does.
+const MAX_COMMAND_CHARS = 300;
+const KIB = 1024;
+const MIB = 1024 * KIB;
+
+function size(bytes: number): string {
+  return bytes < MIB
+    ? `${count(Math.max(1, Math.round(bytes / KIB)))} KiB`
+    : `${(bytes / MIB).toFixed(1)} MiB`;
+}
+
+function shortened(command: string): string {
+  return command.length > MAX_COMMAND_CHARS ? `${command.slice(0, MAX_COMMAND_CHARS)}…` : command;
+}
+
+function filesLine(diff: NpmDiff): string {
+  const [filesBefore, filesAfter] = diff.scriptFiles;
+  const [sizeBefore, sizeAfter] = diff.unpackedSize;
+  if (diff.isNew) {
+    const unpacked = sizeAfter > 0 ? ` Unpacked size: ${size(sizeAfter)}.` : "";
+    return `- JavaScript files: ${count(filesAfter)}.${unpacked}`;
+  }
+  const files = `- JavaScript files: ${count(filesBefore)} before, ${count(filesAfter)} after.`;
+  return sizeBefore > 0 && sizeAfter > 0
+    ? `${files} Unpacked size: ${size(sizeBefore)} before, ${size(sizeAfter)} after.`
+    : files;
+}
+
+function renderDiff(diff: NpmDiff): string[] {
+  const lines: string[] = [];
+  for (const { name, command } of diff.installScripts) {
+    lines.push(
+      `- New install script ${code(name)}: ${code(shortened(command))}. npm runs it on install ` +
+        "unless the repository blocks install scripts."
+    );
+  }
+  if (diff.provenanceLost) {
+    lines.push("- Published without provenance, while the previous version had it.");
+  }
+  if (diff.leftTrustedPublishing) {
+    lines.push(
+      "- Published by a person, while the previous version came from GitHub Actions trusted publishing."
+    );
+  }
+  if (diff.newDependencies.length > 0) {
+    lines.push(`- New dependencies: ${listed(diff.newDependencies, MAX_NAMES)}.`);
+  }
+  for (const use of diff.newUses) {
+    const fresh = use.newToPackage ? ", new to the package," : "";
+    lines.push(
+      `- New \`${use.use}\` (${use.capability})${fresh} in ` +
+        `${plural(use.files.length, "file", "files")}: ${listed(use.files, MAX_FILES)}.`
+    );
+  }
+  if (diff.newHosts.length > 0) {
+    lines.push(`- New network hosts in the code: ${listed(diff.newHosts, MAX_NAMES)}.`);
+  }
+  if (diff.newObfuscated.length > 0) {
+    lines.push(
+      `- Obfuscated code in ${plural(diff.newObfuscated.length, "new file", "new files")}: ` +
+        `${listed(diff.newObfuscated, MAX_FILES)}.`
+    );
+  }
+  if (diff.newNative.length > 0) {
+    lines.push(`- New native code: ${listed(diff.newNative, MAX_FILES)}.`);
+  }
+  lines.push(filesLine(diff));
+  const { notRead, unparsed } = diff;
+  if (notRead.length > 0) {
+    const [verb, whose] = notRead.length === 1 ? ["was", "its"] : ["were", "their"];
+    lines.push(
+      `- ${plural(notRead.length, "file", "files")} ${verb} too large to read, so ${whose} ` +
+        `uses were not checked: ${listed(notRead, MAX_FILES)}.`
+    );
+  }
+  if (unparsed.length > 0) {
+    const [verb, whose] = unparsed.length === 1 ? ["did", "its"] : ["did", "their"];
+    lines.push(
+      `- ${plural(unparsed.length, "file", "files")} ${verb} not fully parse, so ${whose} ` +
+        `uses may be incomplete: ${listed(unparsed, MAX_FILES)}.`
+    );
+  }
+  return lines;
+}
+
+async function download(name: string, version: string, fetchFn: FetchFn | undefined) {
+  const manifest = await fetchManifest(name, version, fetchFn);
+  return { manifest, archive: await fetchTarball(manifest, fetchFn) };
+}
+
+async function describeChange(
+  change: LockChange,
+  fetchFn: FetchFn | undefined,
+  checkTime: () => void
+): Promise<NpmDiff> {
+  const [before, after] = await Promise.all([
+    change.previous === undefined ? undefined : download(change.name, change.previous, fetchFn),
+    download(change.name, change.version, fetchFn),
+  ]);
+  return diffNpm(
+    before && snapshotNpm(before.manifest, before.archive, checkTime),
+    snapshotNpm(after.manifest, after.archive, checkTime)
+  );
+}
+
+/**
+ * Describes what changed inside each npm package that a lockfile adds or moves to another
+ * version, from the manifests and tarballs on the public npm registry. Checks at most
+ * MAX_PACKAGES packages per call, and only those that the lockfile resolves from the public
+ * registry. Stops before the next package, or the next file of a package, once the time limit
+ * shared with the Python diff has passed. Returns markdown for the check details, or undefined
+ * when the list is empty. Never throws: a package that can't be checked gets its reason instead.
+ */
+export async function describeNpmDiffs(
+  changes: LockChange[],
+  options: DescribeOptions = {}
+): Promise<string | undefined> {
+  if (changes.length === 0) return undefined;
+  const checkTime = startClock(options.now ?? Date.now);
+  const registry = changes.filter((change) => change.fromPublicRegistry);
+  const elsewhere = changes.filter((change) => !change.fromPublicRegistry);
+
+  const sections: string[] = [];
+  const withoutFacts: string[] = [];
+  for (const change of registry.slice(0, MAX_PACKAGES)) {
+    const heading =
+      `### ${code(change.name)} ` +
+      (change.previous === undefined
+        ? `${plain(change.version)}, new`
+        : `${plain(change.previous)} → ${plain(change.version)}`);
+    let body: string[];
+    try {
+      checkTime();
+      const diff = await describeChange(change, options.fetchFn, checkTime);
+      if (!hasFacts(diff)) {
+        withoutFacts.push(change.name);
+        continue;
+      }
+      body = renderDiff(diff);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      body = [`Not checked: ${sentence(plain(reason))}`];
+    }
+    sections.push([heading, "", ...body].join("\n"));
+  }
+
+  const parts = [...sections];
+  if (withoutFacts.length > 0) {
+    const noun = sections.length > 0 ? ["more package", "more packages"] : ["package", "packages"];
+    parts.push(
+      `${plural(withoutFacts.length, noun[0], noun[1])} changed with nothing to report: ` +
+        `${listed(withoutFacts, MAX_NAMES)}.`
+    );
+  }
+  if (elsewhere.length > 0) {
+    const names = elsewhere.map((change) => change.name);
+    parts.push(`Not checked, not from the public npm registry: ${listed(names, MAX_NAMES)}.`);
+  }
+  const rest = registry.length - MAX_PACKAGES;
+  if (rest > 0) {
+    parts.push(
+      rest === 1
+        ? "1 more package was not checked."
+        : `${count(rest)} more packages were not checked.`
+    );
+  }
+
+  return [
+    "## npm package diff",
+    "",
+    "Report only: the diff does not change the decision. The gate compares the tarballs published on the npm registry and runs no package code.",
+    "",
+    parts.join("\n\n"),
+  ].join("\n");
+}

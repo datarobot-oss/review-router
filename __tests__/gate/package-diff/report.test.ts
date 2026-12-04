@@ -153,6 +153,25 @@ describe("describePackageDiffs", () => {
     );
   });
 
+  it("says the public API counts cover the files compared when a file was not compared", async () => {
+    const fetchFn = fakeIndex({
+      "pkg@1.0": [
+        { path: "pkg/api.py", content: "def get(): ...\n" },
+        { path: "pkg/m.py", content: "def a(): ...\ndef b(): ...\n" },
+      ],
+      "pkg@1.1": [
+        { path: "pkg/api.py", content: "def get(): ...\ndef put(): ...\n" },
+        { path: "pkg/m.py", content: "def a(): ...\n(:\n" },
+      ],
+    });
+
+    const report = await describePackageDiffs([dep("pkg", "1.0", "1.1")], { fetchFn });
+
+    expect(report).toContain(
+      "- Public API in the files compared: 1 name before, 2 after. 0 removed, 0 changed, 1 added."
+    );
+  });
+
   it("says which files of the new version were too large to check for uses", async () => {
     const fetchFn = fakeIndex({
       "pkg@1.0": [{ path: "pkg/m.py", content: "x = 1\n" }],

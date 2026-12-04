@@ -38,6 +38,7 @@ export interface NewUse {
 /** What changed between two versions of a package. */
 export interface PackageDiff {
   pythonFiles: [number, number];
+  /** Public names before and after, counted in the files compared only. */
   definitions: [number, number];
   removed: string[];
   changed: string[];
@@ -99,6 +100,11 @@ export function diffSnapshots(before: PackageSnapshot, after: PackageSnapshot): 
     ...after.skipped,
   ]);
   const compared = (definition: Definition) => !notCompared.has(definition.file);
+  const countCompared = (side: Map<string, Definition>, other: Map<string, Definition>) =>
+    [...side].filter(([name, definition]) => {
+      const counterpart = other.get(name);
+      return compared(definition) && (!counterpart || compared(counterpart));
+    }).length;
 
   const removed: string[] = [];
   const changed: string[] = [];
@@ -134,7 +140,10 @@ export function diffSnapshots(before: PackageSnapshot, after: PackageSnapshot): 
 
   return {
     pythonFiles: [before.pythonFiles, after.pythonFiles],
-    definitions: [before.definitions.size, after.definitions.size],
+    definitions: [
+      countCompared(before.definitions, after.definitions),
+      countCompared(after.definitions, before.definitions),
+    ],
     removed: removed.sort(),
     changed: changed.sort(),
     added: added.sort(),

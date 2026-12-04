@@ -146,6 +146,54 @@ describe("diffSnapshots", () => {
     expect(diff.notCompared).toEqual(["pkg/m.py"]);
   });
 
+  it("counts no names of a file that parses fully in the old version and not in the new one", () => {
+    const before = snapshot([
+      { path: "pkg/api.py", content: "def keep(): ...\ndef gone(): ...\n" },
+      { path: "pkg/m.py", content: "def a(): ...\ndef b(): ...\ndef c(): ...\n" },
+    ]);
+    const after = snapshot([
+      { path: "pkg/api.py", content: "def keep(): ...\ndef fresh(): ...\ndef extra(): ...\n" },
+      { path: "pkg/m.py", content: "def a(): ...\n(:\n" },
+    ]);
+
+    const diff = diffSnapshots(before, after);
+
+    expect(diff.definitions).toEqual([2, 3]);
+    expect(diff.removed).toEqual(["pkg.api.gone"]);
+    expect(diff.added).toEqual(["pkg.api.extra", "pkg.api.fresh"]);
+  });
+
+  it("counts no names of a file that is too large to read in the new version", () => {
+    const before = snapshot([
+      { path: "pkg/api.py", content: "def keep(): ...\n" },
+      { path: "pkg/big.py", content: "def a(): ...\ndef b(): ...\n" },
+    ]);
+    const after = snapshot([
+      { path: "pkg/api.py", content: "def keep(): ...\ndef fresh(): ...\n" },
+      { path: "pkg/big.py", content: "#".repeat(2 * 1024 * 1024 + 1) },
+    ]);
+
+    expect(diffSnapshots(before, after).definitions).toEqual([1, 2]);
+  });
+
+  it("counts no name that moves from a compared file into one that did not parse", () => {
+    const before = snapshot([
+      { path: "pkg/api.py", content: "def stay(): ...\n" },
+      { path: "pkg/a.py", content: "def keep(): ...\ndef moved(): ...\n" },
+    ]);
+    const after = snapshot([
+      { path: "pkg/api.py", content: "def stay(): ...\n" },
+      { path: "pkg/a.py", content: "def keep(): ...\n" },
+      { path: "pkg/a/__init__.py", content: "def moved(): ...\n(:\n" },
+    ]);
+
+    const diff = diffSnapshots(before, after);
+
+    expect(diff.definitions).toEqual([2, 2]);
+    expect(diff.removed).toEqual([]);
+    expect(diff.added).toEqual([]);
+  });
+
   it("names the files of the new version too large to read and leaves them out", () => {
     const before = snapshot([{ path: "pkg/big.py", content: "def a(): ...\n" }]);
     const after = snapshot([{ path: "pkg/big.py", content: "#".repeat(2 * 1024 * 1024 + 1) }]);

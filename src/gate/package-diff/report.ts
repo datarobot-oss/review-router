@@ -76,8 +76,9 @@ function bumpsToCheck(dependencies: DependencyFacts[]): Bump[] {
 
 function renderDiff(diff: PackageDiff): string[] {
   const [before, after] = diff.definitions;
+  const scope = diff.notCompared.length > 0 ? " in the files compared" : "";
   const lines = [
-    `- Public API: ${plural(before, "name", "names")} before, ${count(after)} after. ` +
+    `- Public API${scope}: ${plural(before, "name", "names")} before, ${count(after)} after. ` +
       `${count(diff.removed.length)} removed, ${count(diff.changed.length)} changed, ` +
       `${count(diff.added.length)} added.`,
   ];

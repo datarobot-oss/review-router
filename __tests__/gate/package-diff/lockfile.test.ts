@@ -105,6 +105,46 @@ describe("changedPackages", () => {
     ]);
   });
 
+  it("takes the previous version from the hoisted copy when a nested copy is new", () => {
+    const base = lockfile({ "node_modules/minimatch": entry("minimatch", "10.0.3") });
+    const head = lockfile({
+      "node_modules/minimatch": entry("minimatch", "10.0.3"),
+      "node_modules/eslint/node_modules/minimatch": entry("minimatch", "11.0.9"),
+    });
+
+    expect(changedPackages(base, head)).toEqual([
+      { name: "minimatch", previous: "10.0.3", version: "11.0.9", fromPublicRegistry: true },
+    ]);
+  });
+
+  it("prefers the hoisted copy to the first nested copy of the base", () => {
+    const base = lockfile({
+      "node_modules/a/node_modules/c": entry("c", "1.0.0"),
+      "node_modules/c": entry("c", "2.0.0"),
+    });
+    const head = lockfile({
+      "node_modules/a/node_modules/c": entry("c", "1.0.0"),
+      "node_modules/c": entry("c", "2.0.0"),
+      "node_modules/z/node_modules/c": entry("c", "3.0.0"),
+    });
+
+    expect(changedPackages(base, head)?.map((c) => c.previous)).toEqual(["2.0.0"]);
+  });
+
+  it("takes the previous version from the first base key in sorted order without a hoisted copy", () => {
+    const base = lockfile({
+      "node_modules/m/node_modules/c": entry("c", "2.0.0"),
+      "node_modules/a/node_modules/c": entry("c", "1.0.0"),
+    });
+    const head = lockfile({
+      "node_modules/m/node_modules/c": entry("c", "2.0.0"),
+      "node_modules/a/node_modules/c": entry("c", "1.0.0"),
+      "node_modules/z/node_modules/c": entry("c", "3.0.0"),
+    });
+
+    expect(changedPackages(base, head)?.map((c) => c.previous)).toEqual(["1.0.0"]);
+  });
+
   it("lists a version that appears in several places once", () => {
     const head = lockfile({
       "node_modules/c": entry("c", "1.0.0"),

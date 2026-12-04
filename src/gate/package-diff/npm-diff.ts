@@ -38,8 +38,11 @@ export interface NpmSnapshot {
 export interface NpmDiff {
   /** True when the package has no old version, so every fact counts as new. */
   isNew: boolean;
-  /** Install scripts that the new version adds or whose command changed. */
-  installScripts: { name: string; command: string }[];
+  /**
+   * Install scripts that the new version adds or whose command changed, with the new command.
+   * `changed` is true when the old version had the script with another command.
+   */
+  installScripts: { name: string; command: string; changed: boolean }[];
   provenanceLost: boolean;
   leftTrustedPublishing: boolean;
   newDependencies: string[];
@@ -156,7 +159,7 @@ export function diffNpm(before: NpmSnapshot | undefined, after: NpmSnapshot): Np
     isNew: before === undefined,
     installScripts: [...after.installScripts]
       .filter(([name, command]) => old.installScripts.get(name) !== command)
-      .map(([name, command]) => ({ name, command })),
+      .map(([name, command]) => ({ name, command, changed: old.installScripts.has(name) })),
     provenanceLost: old.provenance && !after.provenance,
     leftTrustedPublishing:
       old.publisher === TRUSTED_PUBLISHER &&
@@ -174,9 +177,13 @@ export function diffNpm(before: NpmSnapshot | undefined, after: NpmSnapshot): Np
   };
 }
 
-/** True when the diff holds anything a reader should look at, beyond counts and sizes. */
+/**
+ * True when the diff holds anything a reader should look at, beyond counts and sizes. A package
+ * new to the lockfile always does.
+ */
 export function hasFacts(diff: NpmDiff): boolean {
   return (
+    diff.isNew ||
     diff.provenanceLost ||
     diff.leftTrustedPublishing ||
     diff.installScripts.length > 0 ||

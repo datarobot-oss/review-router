@@ -59,27 +59,32 @@ function installedPackages(packages: Record<string, unknown> | undefined): Map<s
 /**
  * Lists the packages that `head` adds or moves to another version, compared with `base`. A
  * version that `base` has for the package anywhere in its tree counts as unchanged. The previous
- * version is the one at the same place in the tree, else the only one `base` has. Treats a
- * missing `base`, or one without a `packages` map, as empty. Returns undefined when `head` has
- * no `packages` map, as in lockfile version 1, so the caller can fall back. Throws an Error when
- * a lockfile isn't JSON.
+ * version is the one at the same place in the tree. Else, when `base` has the package anywhere,
+ * it is the hoisted copy at `node_modules/<name>`, or the first copy in key order. Only a name
+ * that `base` lacks entirely is new. Treats a missing `base`, or one without a `packages` map, as
+ * empty. Returns undefined when `head` has no `packages` map, as in lockfile version 1, so the
+ * caller can fall back. Throws an Error when a lockfile isn't JSON.
  */
 export function changedPackages(base: string | undefined, head: string): LockChange[] | undefined {
   const headPackages = readPackages(head, "head");
   if (!headPackages) return undefined;
   const before = installedPackages(base === undefined ? undefined : readPackages(base, "base"));
-  const versionsBefore = new Map<string, Set<string>>();
-  for (const { name, version } of before.values()) {
-    versionsBefore.set(name, (versionsBefore.get(name) ?? new Set()).add(version));
+  const keysBefore = new Map<string, string[]>();
+  for (const key of [...before.keys()].sort()) {
+    const name = before.get(key)!.name;
+    keysBefore.set(name, [...(keysBefore.get(name) ?? []), key]);
   }
 
   const changes: LockChange[] = [];
   for (const [key, { name, version, fromPublicRegistry }] of installedPackages(headPackages)) {
-    const known = versionsBefore.get(name);
-    if (known?.has(version)) continue;
+    const copies = (keysBefore.get(name) ?? []).map((copy) => before.get(copy)!);
+    if (copies.some((copy) => copy.version === version)) continue;
     const samePlace = before.get(key);
+    const hoisted = before.get(`node_modules/${name}`);
     const previous =
-      samePlace?.name === name ? samePlace.version : known?.size === 1 ? [...known][0] : undefined;
+      (samePlace?.name === name ? samePlace : undefined)?.version ??
+      (hoisted?.name === name ? hoisted : undefined)?.version ??
+      copies[0]?.version;
     changes.push({ name, previous, version, fromPublicRegistry });
   }
   return mergeChanges([changes]);

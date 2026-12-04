@@ -91,7 +91,9 @@ describe("diffNpm install scripts", () => {
   it("reports an install script that the new version adds", () => {
     const result = diff([{}], [{}, { scripts: { postinstall: "node install.js" } }]);
 
-    expect(result.installScripts).toEqual([{ name: "postinstall", command: "node install.js" }]);
+    expect(result.installScripts).toEqual([
+      { name: "postinstall", command: "node install.js", changed: false },
+    ]);
   });
 
   it("reports an install script whose command changed", () => {
@@ -100,7 +102,9 @@ describe("diffNpm install scripts", () => {
       [{}, { scripts: { preinstall: "node b.js" } }]
     );
 
-    expect(result.installScripts).toEqual([{ name: "preinstall", command: "node b.js" }]);
+    expect(result.installScripts).toEqual([
+      { name: "preinstall", command: "node b.js", changed: true },
+    ]);
   });
 
   it("ignores an install script that stays the same", () => {
@@ -314,7 +318,7 @@ describe("diffNpm for a package new to the lockfile", () => {
 
     expect(result).toEqual({
       isNew: true,
-      installScripts: [{ name: "postinstall", command: "node install.js" }],
+      installScripts: [{ name: "postinstall", command: "node install.js", changed: false }],
       provenanceLost: false,
       leftTrustedPublishing: false,
       newDependencies: ["a"],
@@ -364,7 +368,8 @@ describe("hasFacts", () => {
   });
 
   it.each<[string, Partial<NpmDiff>]>([
-    ["an install script", { installScripts: [{ name: "install", command: "x" }] }],
+    ["an install script", { installScripts: [{ name: "install", command: "x", changed: false }] }],
+    ["a package new to the lockfile", { isNew: true }],
     ["lost provenance", { provenanceLost: true }],
     ["a move away from trusted publishing", { leftTrustedPublishing: true }],
     ["a new dependency", { newDependencies: ["a"] }],

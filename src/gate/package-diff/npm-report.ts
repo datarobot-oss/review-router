@@ -37,10 +37,14 @@ function filesLine(diff: NpmDiff): string {
 }
 
 function renderDiff(diff: NpmDiff): string[] {
+  // A package new to the lockfile has no previous version, so none of its facts is "new".
+  const { isNew } = diff;
   const lines: string[] = [];
-  for (const { name, command } of diff.installScripts) {
+  for (const { name, command, changed } of diff.installScripts) {
+    const label = changed ? "Changed" : isNew ? "Install script" : "New";
+    const noun = isNew && !changed ? "" : " install script";
     lines.push(
-      `- New install script ${code(name)}: ${code(shortened(command))}. npm runs it on install ` +
+      `- ${label}${noun} ${code(name)}: ${code(shortened(command))}. npm runs it on install ` +
         "unless the repository blocks install scripts."
     );
   }
@@ -53,26 +57,30 @@ function renderDiff(diff: NpmDiff): string[] {
     );
   }
   if (diff.newDependencies.length > 0) {
-    lines.push(`- New dependencies: ${listed(diff.newDependencies, MAX_NAMES)}.`);
+    const label = isNew ? "Dependencies" : "New dependencies";
+    lines.push(`- ${label}: ${listed(diff.newDependencies, MAX_NAMES)}.`);
   }
   for (const use of diff.newUses) {
-    const fresh = use.newToPackage ? ", new to the package," : "";
+    const label = isNew ? "Uses" : "New";
+    const newToPackage = use.newToPackage && !isNew ? ", new to the package," : "";
     lines.push(
-      `- New \`${use.use}\` (${use.capability})${fresh} in ` +
+      `- ${label} \`${use.use}\` (${use.capability})${newToPackage} in ` +
         `${plural(use.files.length, "file", "files")}: ${listed(use.files, MAX_FILES)}.`
     );
   }
   if (diff.newHosts.length > 0) {
-    lines.push(`- New network hosts in the code: ${listed(diff.newHosts, MAX_NAMES)}.`);
+    const label = isNew ? "Network hosts" : "New network hosts";
+    lines.push(`- ${label} in the code: ${listed(diff.newHosts, MAX_NAMES)}.`);
   }
   if (diff.newObfuscated.length > 0) {
-    lines.push(
-      `- Obfuscated code in ${plural(diff.newObfuscated.length, "new file", "new files")}: ` +
-        `${listed(diff.newObfuscated, MAX_FILES)}.`
-    );
+    const files = isNew
+      ? plural(diff.newObfuscated.length, "file", "files")
+      : plural(diff.newObfuscated.length, "new file", "new files");
+    lines.push(`- Obfuscated code in ${files}: ${listed(diff.newObfuscated, MAX_FILES)}.`);
   }
   if (diff.newNative.length > 0) {
-    lines.push(`- New native code: ${listed(diff.newNative, MAX_FILES)}.`);
+    const label = isNew ? "Native code" : "New native code";
+    lines.push(`- ${label}: ${listed(diff.newNative, MAX_FILES)}.`);
   }
   lines.push(filesLine(diff));
   const { notRead, unparsed } = diff;

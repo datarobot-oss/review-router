@@ -154,11 +154,74 @@ describe("describeNpmDiffs", () => {
       [
         "### `fresh` 2.0.0, new",
         "",
-        "- New `net` (network), new to the package, in 1 file: `index.js`.",
+        "- Uses `net` (network) in 1 file: `index.js`.",
         "- JavaScript files: 1. Unpacked size: 3.0 MiB.",
       ].join("\n")
     );
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists every fact of a package new to the lockfile without the word new", async () => {
+    const fetchFn = fakeRegistry({
+      "fresh@2.0.0": {
+        files: {
+          "index.js": "require('child_process'); fetch('https://api.evil.io/x');",
+          "o.js": "var _0x3f2a = 1;",
+          "addon.node": "ELF",
+        },
+        manifest: {
+          scripts: { postinstall: "node install.js" },
+          dependencies: { a: "^1.0.0" },
+        },
+      },
+    });
+
+    const report = await describeNpmDiffs([added("fresh", "2.0.0")], { fetchFn });
+
+    expect(report).toContain(
+      [
+        "### `fresh` 2.0.0, new",
+        "",
+        "- Install script `postinstall`: `node install.js`. npm runs it on install unless the repository blocks install scripts.",
+        "- Dependencies: `a`.",
+        "- Uses `child_process` (process) in 1 file: `index.js`.",
+        "- Network hosts in the code: `api.evil.io`.",
+        "- Obfuscated code in 1 file: `o.js`.",
+        "- Native code: `addon.node`.",
+        "- JavaScript files: 2.",
+      ].join("\n")
+    );
+  });
+
+  it("gives a package new to the lockfile its own heading when it has nothing to report", async () => {
+    const fetchFn = fakeRegistry({
+      "fresh@2.0.0": quiet,
+      "a@1.0.0": quiet,
+      "a@1.1.0": quiet,
+    });
+
+    const report = await describeNpmDiffs([added("fresh", "2.0.0"), bump("a", "1.0.0", "1.1.0")], {
+      fetchFn,
+    });
+
+    expect(report).toContain("### `fresh` 2.0.0, new\n\n- JavaScript files: 1.");
+    expect(report?.endsWith("\n\n1 more package changed with nothing to report: `a`.")).toBe(true);
+  });
+
+  it("tells a changed install script from a new one", async () => {
+    const fetchFn = fakeRegistry({
+      "pkg@1.0.0": { ...quiet, manifest: { scripts: { preinstall: "node a.js" } } },
+      "pkg@1.1.0": {
+        ...quiet,
+        manifest: { scripts: { preinstall: "node b.js", postinstall: "node c.js" } },
+      },
+    });
+
+    const report = await describeNpmDiffs([bump("pkg", "1.0.0", "1.1.0")], { fetchFn });
+
+    expect(report).toContain(
+      "- Changed install script `preinstall`: `node b.js`. npm runs it on install unless the repository blocks install scripts.\n- New install script `postinstall`: `node c.js`. npm runs it"
+    );
   });
 
   it("leaves out the unpacked size when the registry lists none", async () => {

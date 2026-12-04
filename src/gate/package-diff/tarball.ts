@@ -3,7 +3,7 @@ import { gunzipSync } from "zlib";
 const BLOCK = 512;
 // Entry headers, PAX records and padding come on top of the file bytes in the inflated archive.
 const OVERHEAD_PER_ENTRY = 4096;
-const SCRIPT_FILE = /\.(js|cjs|mjs)$/;
+const SCRIPT_FILE = /\.(js|cjs|mjs)$/i;
 const REGULAR_FILE = new Set(["0", "\0"]);
 const PAX_HEADER = "x";
 const PAX_GLOBAL_HEADER = "g";

@@ -36,6 +36,17 @@ describe("readTarball", () => {
     });
   });
 
+  it("reads script files whose extension is in uppercase", () => {
+    const archive = buildTarball([
+      { path: "package/payload.JS", content: "one" },
+      { path: "package/lib/b.Mjs", content: "two" },
+    ]);
+
+    const tarball = readTarball(archive, limits);
+
+    expect(Object.fromEntries(tarball.sources)).toEqual({ "payload.JS": "one", "lib/b.Mjs": "two" });
+  });
+
   it("strips a top folder that isn't named package", () => {
     const archive = buildTarball([{ path: "node-foo/index.js", content: "a;" }]);
 

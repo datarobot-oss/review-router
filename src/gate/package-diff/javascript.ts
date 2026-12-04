@@ -1,5 +1,6 @@
 import { SyntaxNode } from "@lezer/common";
 import { parser } from "@lezer/javascript";
+import { addHosts } from "./hosts";
 import { Capability } from "./python";
 
 // A module counts as a use when it is listed, with or without the `node:` prefix.
@@ -28,21 +29,6 @@ const IDENTIFIERS = new Set([
 ]);
 const COMMENTS = new Set(["LineComment", "BlockComment"]);
 const OBFUSCATED_NAME = /^_0x[0-9a-f]{4,}$/;
-// A host is a name or a bracketed IPv6 literal. A name ends at the first character that can't
-// belong to it, but not before `${` or a further label, which mean the template builds the rest
-// of the host at run time.
-const URL_HOST =
-  /https?:\/\/(?:[^\s/?#@"'`\\]*@)?(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?![\w${-]|\.[\w$])/gi;
-// Hosts that are reserved for examples and tests, with their subdomains.
-const RESERVED_HOSTS = [
-  "localhost",
-  "example",
-  "test",
-  "invalid",
-  "example.com",
-  "example.net",
-  "example.org",
-];
 
 /** What a script scan finds in one JavaScript file. */
 export interface ScriptScan {
@@ -76,10 +62,6 @@ function literalText(node: SyntaxNode | null, source: string): string | undefine
 function moduleUse(specifier: string | undefined): string | undefined {
   const name = specifier?.replace(/^node:/, "").split("/")[0];
   return name !== undefined && MODULE_CAPABILITIES.has(name) ? name : undefined;
-}
-
-function isReserved(host: string): boolean {
-  return RESERVED_HOSTS.some((reserved) => host === reserved || host.endsWith(`.${reserved}`));
 }
 
 /** The node before `node` among its siblings that is not a comment, or null. */
@@ -143,10 +125,7 @@ export function scanScript(source: string): ScriptScan {
       } else if (ref.name === "ImportDeclaration" || ref.name === "ExportDeclaration") {
         addModule(declaredSpecifier(ref.node, source));
       } else if (ref.name === "String" || ref.name === "TemplateString") {
-        for (const match of source.slice(ref.from, ref.to).matchAll(URL_HOST)) {
-          const host = match[1].toLowerCase();
-          if (!isReserved(host)) scan.hosts.add(host);
-        }
+        addHosts(source.slice(ref.from, ref.to), scan.hosts);
       } else if (!scan.obfuscated && IDENTIFIERS.has(ref.name)) {
         scan.obfuscated = OBFUSCATED_NAME.test(source.slice(ref.from, ref.to));
       }

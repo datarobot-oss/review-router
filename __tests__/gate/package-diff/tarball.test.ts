@@ -44,7 +44,10 @@ describe("readTarball", () => {
 
     const tarball = readTarball(archive, limits);
 
-    expect(Object.fromEntries(tarball.sources)).toEqual({ "payload.JS": "one", "lib/b.Mjs": "two" });
+    expect(Object.fromEntries(tarball.sources)).toEqual({
+      "payload.JS": "one",
+      "lib/b.Mjs": "two",
+    });
   });
 
   it("strips a top folder that isn't named package", () => {

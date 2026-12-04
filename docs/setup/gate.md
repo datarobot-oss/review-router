@@ -103,6 +103,24 @@ Rules change the risk settings only. They never change who may be the author, th
 
 A policy file with an error leaves the repository in the gate with no family. Approvals by a person still pass.
 
+### Package diff
+
+For a Dependabot pull request that updates pip or uv packages, the gate adds a package diff to the details of the `Bouncer` result. The diff is a report: it doesn't change the decision.
+
+For each package, the gate downloads the wheel of the previous and of the new version from PyPI and compares them:
+
+- **Public API**. Functions, classes and methods that the new version removes or adds, or whose parameters change. Names that start with `_`, and everything in a module whose name starts with `_`, don't count.
+- **New capability uses**. Imports of process, network, native code and deserialization modules, such as `subprocess`, `socket`, `requests`, `ctypes` and `pickle`, calls to `eval`, `exec`, `compile` and `__import__`, and `os` process calls such as `os.system`. The diff lists the files that use one in the new version and didn't in the previous one, and marks a use that no file of the previous version had.
+- **Startup hooks**. New `.pth` files, which Python runs whenever it starts.
+
+The gate reads the wheels as data and runs no package code. It prefers a pure Python wheel and falls back to a Linux x86-64 wheel. It checks each download against the hash that PyPI lists, never follows a redirect, and checks at most 10 packages per pull request. Two minutes after its first package diff, a run starts no new one, so a scheduled run that reports on many pull requests still ends in time. Wheels over 50 MiB, and Python files over 2 MiB, aren't read.
+
+A package that the gate can't check shows the reason instead of a diff, for example a package that isn't on PyPI. For a package from a private index, the gate looks up the same name on PyPI, so the name and versions reach PyPI, and a public package of that name gets compared instead.
+
+The parser recovers from syntax it doesn't know. The diff names each file that didn't fully parse and leaves its definitions out of the comparison.
+
+The gate builds the diff after it posts a new result, so the diff never delays the result, and a scheduled run that finds no change downloads nothing.
+
 ### Review Router workflow
 
 The Review Router posts no `Bouncer` result and needs no gate trigger. For a Dependabot pull request it reads the gate's decision, without posting it, to decide whether the pull request needs a reviewer. The gate reads the repository activity feed, so the Review Router App needs the **Contents: read** permission.

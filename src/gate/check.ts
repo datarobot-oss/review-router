@@ -1,3 +1,4 @@
+import * as core from "@actions/core";
 import { withRunLink } from "../checks";
 import { Octokit } from "../types";
 import { GateDecision } from "./decide";
@@ -37,8 +38,9 @@ function stateOf(
  * new run per change keeps the history readable, and a required check follows the latest run.
  * With an appId, only the runs of that App count as the latest, so another App's result can't
  * stand in for this one's. Throws a GateAppMismatchError when the new run was created by another
- * App than the one named, since the dedupe would then never see the gate's own runs. Returns
- * whether a run was posted.
+ * App than the one named, since the dedupe would then never see the gate's own runs. After a
+ * post, adds the markdown from `details` to the run, so slow details never hold the result back.
+ * A failure there only logs a warning. Returns whether a run was posted.
  */
 export async function postGateCheck(
   octokit: Octokit,
@@ -47,7 +49,8 @@ export async function postGateCheck(
   headSha: string,
   decision: GateDecision,
   runUrl?: string,
-  appId?: number
+  appId?: number,
+  details?: () => Promise<string | undefined>
 ): Promise<boolean> {
   const { status, conclusion, externalId } = stateOf(decision, appId);
   const { data } = await octokit.rest.checks.listForRef({
@@ -63,6 +66,10 @@ export async function postGateCheck(
     if (latest.external_id === externalId) return false;
   }
 
+  const output = {
+    title: decision.title,
+    summary: `${withRunLink(decision.summary, runUrl)}\n\n[How the Bouncer works](${GATE_DOCS_URL})`,
+  };
   const created = await octokit.rest.checks.create({
     owner,
     repo,
@@ -72,13 +79,27 @@ export async function postGateCheck(
     ...(conclusion ? { conclusion: conclusion as "success" | "action_required" } : {}),
     external_id: externalId,
     details_url: GATE_DOCS_URL,
-    output: {
-      title: decision.title,
-      summary: `${withRunLink(decision.summary, runUrl)}\n\n[How the Bouncer works](${GATE_DOCS_URL})`,
-    },
+    output,
   });
   if (appId !== undefined && created.data?.app?.id !== appId) {
     throw new GateAppMismatchError(appId, created.data?.app?.id);
+  }
+  if (details) {
+    try {
+      const text = await details();
+      if (text) {
+        await octokit.rest.checks.update({
+          owner,
+          repo,
+          check_run_id: created.data.id,
+          output: { ...output, text },
+        });
+      }
+    } catch (error) {
+      core.warning(
+        `Could not add the details to the Bouncer result: ${error instanceof Error ? error.message : error}`
+      );
+    }
   }
   return true;
 }

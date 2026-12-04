@@ -3,6 +3,8 @@ import { GateDecision } from "../../src/gate/decide";
 import { GateAppMismatchError } from "../../src/gate/errors";
 import { Octokit } from "../../src/types";
 
+jest.mock("@actions/core");
+
 const pass: GateDecision = {
   conclusion: "success",
   reason: "dependabot",
@@ -17,10 +19,11 @@ const block: GateDecision = {
 };
 
 function fakeOctokit(latest: object[] = []) {
-  const create = jest.fn().mockResolvedValue({ data: { app: { id: 4242 } } });
+  const create = jest.fn().mockResolvedValue({ data: { id: 99, app: { id: 4242 } } });
+  const update = jest.fn().mockResolvedValue({ data: {} });
   const listForRef = jest.fn().mockResolvedValue({ data: { check_runs: latest } });
-  const octokit = { rest: { checks: { listForRef, create } } } as unknown as Octokit;
-  return { octokit, create, listForRef };
+  const octokit = { rest: { checks: { listForRef, create, update } } } as unknown as Octokit;
+  return { octokit, create, update, listForRef };
 }
 
 const run = (
@@ -118,6 +121,78 @@ describe("postGateCheck", () => {
     const { octokit, create } = fakeOctokit();
     create.mockRejectedValue(new Error("403"));
     await expect(postGateCheck(octokit, "o", "r", "sha1", pass)).rejects.toThrow("403");
+  });
+});
+
+describe("postGateCheck with details", () => {
+  it("adds the details to the run it posted", async () => {
+    const { octokit, update } = fakeOctokit();
+
+    await postGateCheck(
+      octokit,
+      "o",
+      "r",
+      "sha1",
+      pass,
+      undefined,
+      undefined,
+      async () => "## Package diff"
+    );
+
+    expect(update).toHaveBeenCalledWith({
+      owner: "o",
+      repo: "r",
+      check_run_id: 99,
+      output: {
+        title: "Dependabot update",
+        summary: `ok\n\n[How the Bouncer works](${GATE_DOCS_URL})`,
+        text: "## Package diff",
+      },
+    });
+  });
+
+  it("builds no details when the latest run already shows the same state", async () => {
+    const { octokit } = fakeOctokit([run("success", "dependabot")]);
+    const details = jest.fn();
+
+    await postGateCheck(octokit, "o", "r", "sha1", pass, undefined, undefined, details);
+
+    expect(details).not.toHaveBeenCalled();
+  });
+
+  it("leaves the run as posted when there are no details", async () => {
+    const { octokit, update } = fakeOctokit();
+
+    await postGateCheck(
+      octokit,
+      "o",
+      "r",
+      "sha1",
+      pass,
+      undefined,
+      undefined,
+      async () => undefined
+    );
+
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("keeps the posted result when adding the details fails", async () => {
+    const { octokit, update } = fakeOctokit();
+    update.mockRejectedValue(new Error("502"));
+
+    const posted = await postGateCheck(
+      octokit,
+      "o",
+      "r",
+      "sha1",
+      pass,
+      undefined,
+      undefined,
+      async () => "text"
+    );
+
+    expect(posted).toBe(true);
   });
 });
 

@@ -164,6 +164,10 @@ describe("scanModule parse errors", () => {
     expect(scanModule("pkg/m.py", source).parsed).toBe(true);
   });
 
+  it("marks a file with a syntax error inside an import statement", () => {
+    expect(scanModule("pkg/m.py", "from os import\ndef f(): pass\n").parsed).toBe(false);
+  });
+
   it("marks a file with a syntax error and still finds the uses after it", () => {
     const scan = scanModule("pkg/m.py", "def broken(:\n    exec(code)\n");
 

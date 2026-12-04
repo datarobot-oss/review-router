@@ -138,7 +138,26 @@ describe("describePackageDiffs", () => {
       "- New startup hook: `pkg-hook.pth`. Python runs it whenever it starts."
     );
     expect(report).toContain(
-      "- 1 file did not fully parse, so its definitions were not compared: `pkg/m.py`."
+      "- 1 file did not fully parse or was too large to read, so its definitions were not compared: `pkg/m.py`."
+    );
+  });
+
+  it("says which files of the new version were too large to check for uses", async () => {
+    const fetchFn = fakeIndex({
+      "pkg@1.0": [{ path: "pkg/m.py", content: "x = 1\n" }],
+      "pkg@1.1": [
+        { path: "pkg/m.py", content: "x = 1\n" },
+        { path: "pkg/big.py", content: "import subprocess\n" + "#".repeat(2 * 1024 * 1024) },
+      ],
+    });
+
+    const report = await describePackageDiffs([dep("pkg", "1.0", "1.1")], { fetchFn });
+
+    expect(report).toContain(
+      "- No new process, network, native code, deserialization or dynamic code use in the files read."
+    );
+    expect(report).toContain(
+      "- 1 file was too large to read, so its uses were not checked: `pkg/big.py`."
     );
   });
 

@@ -163,7 +163,7 @@ async function gatePull(
       core.info(`#${number}: ${decision.conclusion} (${decision.reason}), not posted`);
       return decision;
     }
-    // Report only: the package diff never changes the decision. A queue entry needs no report.
+    // A queue entry's result sits on the queue commit, where no reviewer reads a report.
     const { dependencies } = found.facts;
     const details =
       !queueSha && dependencies.length > 0 ? () => describePackageDiffs(dependencies) : undefined;

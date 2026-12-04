@@ -25,6 +25,18 @@ describe("snapshotWheel", () => {
   });
 });
 
+describe("snapshotWheel startup hooks", () => {
+  it("counts only .pth files that install at the top of site-packages", () => {
+    const wheel = snapshot([
+      { path: "top.pth", content: "import pkg\n" },
+      { path: "pkg/nested.pth", content: "import pkg\n" },
+      { path: "pkg-1.0.data/purelib/data.pth", content: "import pkg\n" },
+    ]);
+
+    expect([...wheel.startupHooks]).toEqual(["top.pth", "pkg-1.0.data/purelib/data.pth"]);
+  });
+});
+
 describe("diffSnapshots", () => {
   it("lists removed, changed and added public names", () => {
     const before = snapshot([
@@ -95,6 +107,17 @@ describe("diffSnapshots", () => {
 
     expect(diff.removed).toEqual([]);
     expect(diff.notCompared).toEqual(["pkg/m.py"]);
+  });
+
+  it("names the files of the new version too large to read and leaves them out", () => {
+    const before = snapshot([{ path: "pkg/big.py", content: "def a(): ...\n" }]);
+    const after = snapshot([{ path: "pkg/big.py", content: "#".repeat(2 * 1024 * 1024 + 1) }]);
+
+    const diff = diffSnapshots(before, after);
+
+    expect(diff.notRead).toEqual(["pkg/big.py"]);
+    expect(diff.removed).toEqual([]);
+    expect(diff.notCompared).toEqual(["pkg/big.py"]);
   });
 
   it("counts every definition of a file deleted from the new version as removed", () => {

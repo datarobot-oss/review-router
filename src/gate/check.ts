@@ -15,6 +15,9 @@ const EXTERNAL_ID_PREFIX = "rr-gate:";
  * the pinned ruleset still waits for.
  */
 const APP_EXTERNAL_ID_PREFIX = "rr-gate-app:";
+/** GitHub rejects a check run whose details text is longer. */
+const MAX_TEXT_LENGTH = 65_535;
+const CUT_NOTE = "\n\nThe details were cut to fit the check run.";
 
 /** The decision as the check run records it. The external id carries the reason for dedupe. */
 function stateOf(
@@ -86,7 +89,11 @@ export async function postGateCheck(
   }
   if (details) {
     try {
-      const text = await details();
+      const full = await details();
+      const text =
+        full && full.length > MAX_TEXT_LENGTH
+          ? full.slice(0, MAX_TEXT_LENGTH - CUT_NOTE.length) + CUT_NOTE
+          : full;
       if (text) {
         await octokit.rest.checks.update({
           owner,

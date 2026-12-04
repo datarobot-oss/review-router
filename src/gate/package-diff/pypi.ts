@@ -7,6 +7,8 @@ const MAX_WHEEL_BYTES = MAX_WHEEL_MIB * 1024 * 1024;
 const TIMEOUT_MS = 30_000;
 const PURE_WHEEL = /-none-any\.whl$/;
 const LINUX_WHEEL = /manylinux\S*x86_64\.whl$/;
+// The Python, ABI and platform tags that end a wheel name: `-cp312-cp312-manylinux...whl`.
+const CPYTHON_TAGS = /-cp(\d)(\d+)-[^-]+-[^-]+\.whl$/;
 
 export type FetchFn = (
   url: string,
@@ -40,24 +42,43 @@ function isReleaseFile(value: unknown): value is ReleaseFile {
   );
 }
 
+/** The Python version of a CPython Linux wheel as one number, or undefined for other wheels. */
+function cpythonRank(filename: string): number | undefined {
+  const tags = CPYTHON_TAGS.exec(filename);
+  if (!tags || !LINUX_WHEEL.test(filename)) return undefined;
+  return Number(tags[1]) * 1000 + Number(tags[2]);
+}
+
 /**
- * Picks the wheel to read: a pure Python wheel, else the Linux x86-64 wheel of the newest
- * Python. Both versions of a bump go through the same rule, so they compare like for like.
+ * Picks the wheel to read: a pure Python wheel, else the manylinux x86-64 CPython wheel of the
+ * highest Python version, a regular build over a free-threaded one. Returns undefined when the
+ * release has neither.
  */
 export function pickWheel(files: ReleaseFile[]): ReleaseFile | undefined {
   const wheels = files
     .filter((file) => file.packagetype === "bdist_wheel")
-    .sort((a, b) => b.filename.localeCompare(a.filename));
-  return (
-    wheels.find((file) => PURE_WHEEL.test(file.filename)) ??
-    wheels.find((file) => LINUX_WHEEL.test(file.filename))
-  );
+    .sort((a, b) => a.filename.localeCompare(b.filename));
+  const pure = wheels.find((file) => PURE_WHEEL.test(file.filename));
+  if (pure) return pure;
+  // On a tie the first name wins, and `-cp313-cp313-` sorts before free-threaded `-cp313-cp313t-`.
+  let best: ReleaseFile | undefined;
+  let bestRank = -1;
+  for (const wheel of wheels) {
+    const rank = cpythonRank(wheel.filename);
+    if (rank !== undefined && rank > bestRank) {
+      best = wheel;
+      bestRank = rank;
+    }
+  }
+  return best;
 }
 
 /**
- * Downloads the wheel of one release from PyPI and checks it against the hash PyPI lists.
- * Follows no redirect and reads wheels only from files.pythonhosted.org. Throws with a reason
- * a person can act on.
+ * Downloads the wheel that pickWheel picks for one release on PyPI and checks it against the
+ * SHA-256 that PyPI lists. Follows no redirect, downloads only over HTTPS from
+ * files.pythonhosted.org, and gives each request TIMEOUT_MS. Throws when PyPI has no such
+ * release or no suitable wheel, the wheel is over MAX_WHEEL_BYTES, a request fails or times
+ * out, or the hash doesn't match.
  */
 export async function fetchWheel(
   name: string,

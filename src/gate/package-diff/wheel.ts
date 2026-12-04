@@ -17,7 +17,7 @@ export interface WheelLimits {
   maxEntries: number;
   /** A Python file larger than this is skipped, not read. */
   maxFileBytes: number;
-  /** All Python files together. A larger archive is rejected. */
+  /** The most bytes the Python files it reads may hold together. Over this, readWheel throws. */
   maxTotalBytes: number;
 }
 
@@ -36,7 +36,7 @@ export interface WheelContents {
   skipped: string[];
 }
 
-/** The archive can't be read within the limits. */
+/** Thrown when readWheel can't read an archive. */
 export class WheelError extends Error {
   constructor(message: string) {
     super(message);
@@ -101,8 +101,11 @@ function readEntry(archive: Buffer, entry: Entry): Buffer {
 }
 
 /**
- * Reads the Python files of a wheel, which is a zip archive. Reads the archive as data only.
- * Throws a WheelError when the archive is malformed, encrypted, ZIP64, or over the limits.
+ * Lists the entries of a wheel, which is a zip archive, and reads the text of its Python files.
+ * Skips a Python file larger than `limits.maxFileBytes`. Throws a WheelError when the archive
+ * isn't a zip, is truncated or ZIP64, has more than `limits.maxEntries` entries, or its Python
+ * files hold more than `limits.maxTotalBytes` together. Also throws when a Python file is
+ * encrypted, uses a method other than stored or deflate, or doesn't match its declared size.
  */
 export function readWheel(archive: Buffer, limits: WheelLimits = WHEEL_LIMITS): WheelContents {
   const end = findEnd(archive);

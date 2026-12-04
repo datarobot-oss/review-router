@@ -109,15 +109,17 @@ For a Dependabot pull request that updates pip or uv packages, the gate adds a p
 
 For each package, the gate downloads the wheel of the previous and of the new version from PyPI and compares them:
 
-- **Public API**. Functions, classes and methods that the new version removes or adds, or whose parameters change. Names that start with `_`, and everything in a module whose name starts with `_`, don't count.
-- **New capability uses**. Imports of process, network, native code and deserialization modules, such as `subprocess`, `socket`, `requests`, `ctypes` and `pickle`, calls to `eval`, `exec`, `compile` and `__import__`, and `os` process calls such as `os.system`. The diff lists the files that use one in the new version and didn't in the previous one, and marks a use that no file of the previous version had.
-- **Startup hooks**. New `.pth` files, which Python runs whenever it starts.
+- **Public API**. Functions and classes defined in a module, and the methods of those classes, that the new version removes or adds, or whose parameters change. Names that start with `_` don't count, except `__init__`. Nothing in a module or package whose name starts with `_` counts, so a name that `__init__.py` imports from a private module isn't part of the diff.
+- **New capability uses**. A use is an import of a process, network, native code or deserialization module, such as `subprocess`, `socket`, `requests`, `ctypes` or `pickle`. A call to `eval`, `exec`, `compile`, `__import__` or an `os` process function such as `os.system` is also a use. The diff lists the files that make a use in the new version but not in the previous one, and marks a use that is new to the package.
+- **Startup hooks**. New `.pth` files at the top of site-packages. Python runs their `import` lines at every start.
 
-The gate reads the wheels as data and runs no package code. It prefers a pure Python wheel and falls back to a Linux x86-64 wheel. It checks each download against the hash that PyPI lists, never follows a redirect, and checks at most 10 packages per pull request. Two minutes after its first package diff, a run starts no new one, so a scheduled run that reports on many pull requests still ends in time. Wheels over 50 MiB, and Python files over 2 MiB, aren't read.
+The gate reads the wheels as data and runs no package code. It prefers a pure Python wheel and falls back to the Linux x86-64 CPython wheel of the highest Python version. It checks each download against the hash that PyPI lists and never follows a redirect.
 
-A package that the gate can't check shows the reason instead of a diff, for example a package that isn't on PyPI. For a package from a private index, the gate looks up the same name on PyPI, so the name and versions reach PyPI, and a public package of that name gets compared instead.
+The diff covers at most 10 packages per pull request. Two minutes after its first package diff, a run starts no new one, so a scheduled run that reports on many pull requests still ends in time. The gate doesn't read a wheel over 50 MiB, a Python file over 2 MiB, or a wheel with more than 20,000 entries or more than 100 MiB of Python files. The diff names a Python file it didn't read, and its uses aren't checked.
 
-The parser recovers from syntax it doesn't know. The diff names each file that didn't fully parse and leaves its definitions out of the comparison.
+A package that the gate can't check shows the reason instead of a diff, for example a package that isn't on PyPI. For a package from a private index, the gate looks up the same name on PyPI. The name and versions reach PyPI. If PyPI has a public package of that name, the gate compares that package instead.
+
+The gate's Python parser recovers from syntax it doesn't know. The diff names each file that didn't fully parse and leaves its definitions out of the comparison.
 
 The gate builds the diff after it posts a new result, so the diff never delays the result, and a scheduled run that finds no change downloads nothing.
 

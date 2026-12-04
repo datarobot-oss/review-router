@@ -42,7 +42,7 @@ export interface ModuleScan {
    * list without whitespace or comments, a class to "class".
    */
   definitions: Map<string, string>;
-  /** Capability uses, such as `subprocess` or `os.system`, in order of appearance. */
+  /** Capability uses, such as `subprocess` or `os.system`. */
   uses: Set<string>;
   /** False when part of the file did not parse, so its facts may be incomplete. */
   parsed: boolean;
@@ -94,8 +94,8 @@ function capabilityPrefix(module: string): string | undefined {
 }
 
 /**
- * The modules an import statement names. `from a import b` names `a` and `a.b`, because `b`
- * can be a submodule or a function such as `os.system`. Relative imports name nothing.
+ * The modules an import statement names. `from a import b` names `a` and `a.b`. Relative
+ * imports name nothing.
  */
 function importedModules(node: SyntaxNode, text: (node: SyntaxNode) => string): string[] {
   const tokens = childrenOf(node);
@@ -115,6 +115,7 @@ function importedModules(node: SyntaxNode, text: (node: SyntaxNode) => string): 
       .filter(
         (token, index, all) => token.name === "VariableName" && all[index - 1]?.name !== "as"
       );
+    // `b` can be a submodule, or a function such as `os.system`.
     return [module, ...names.map((name) => `${module}.${text(name)}`)];
   }
 
@@ -136,7 +137,7 @@ function importedModules(node: SyntaxNode, text: (node: SyntaxNode) => string): 
   return modules;
 }
 
-/** `eval` for `eval(x)`, `os.system` for `os.system(x)`, undefined for anything longer. */
+/** `eval` for `eval(x)`, `os.system` for `os.system(x)`, undefined for any other callee. */
 function calledName(call: SyntaxNode, text: (node: SyntaxNode) => string): string | undefined {
   const callee = call.firstChild;
   if (callee?.name === "VariableName") return text(callee);
@@ -224,7 +225,6 @@ export function scanModule(path: string, source: string): ModuleScan {
           const use = capabilityPrefix(imported);
           if (use) scan.uses.add(use);
         }
-        return false;
       } else if (ref.name === "CallExpression") {
         const name = calledName(ref.node, text);
         if (name && isCallUse(name)) scan.uses.add(name);

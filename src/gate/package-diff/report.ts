@@ -12,8 +12,8 @@ const MAX_FILES = 3;
 // eslint-disable-next-line no-control-regex -- matching control characters is the purpose.
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
 
-// One deadline for every call in this process, so a sweep that reports on many pull requests
-// still ends well inside the job timeout.
+// One deadline for all calls in the process, so the package diffs of a sweep share one time
+// budget.
 let runDeadline: number | undefined;
 
 /** Forgets the deadline of earlier calls. Only tests need it: a run is one process. */
@@ -83,7 +83,10 @@ function renderDiff(diff: PackageDiff): string[] {
     lines.push(`- Changed signature: ${listed(diff.changed, MAX_NAMES)}.`);
   }
   if (diff.newUses.length === 0) {
-    lines.push("- No new process, network, native code, deserialization or dynamic code use.");
+    const where = diff.notRead.length > 0 ? " in the files read" : "";
+    lines.push(
+      `- No new process, network, native code, deserialization or dynamic code use${where}.`
+    );
   }
   for (const use of diff.newUses) {
     const fresh = use.newToPackage ? ", new to the package," : "";
@@ -104,12 +107,20 @@ function renderDiff(diff: PackageDiff): string[] {
   }
   const [filesBefore, filesAfter] = diff.pythonFiles;
   lines.push(`- Python files: ${count(filesBefore)} before, ${count(filesAfter)} after.`);
-  const unparsed = diff.notCompared;
-  if (unparsed.length > 0) {
-    const whose = unparsed.length === 1 ? "its" : "their";
+  const { notRead, notCompared } = diff;
+  if (notRead.length > 0) {
+    const [verb, whose] = notRead.length === 1 ? ["was", "its"] : ["were", "their"];
     lines.push(
-      `- ${plural(unparsed.length, "file", "files")} did not fully parse, so ${whose} ` +
-        `definitions were not compared: ${listed(unparsed, MAX_FILES)}.`
+      `- ${plural(notRead.length, "file", "files")} ${verb} too large to read, so ${whose} ` +
+        `uses were not checked: ${listed(notRead, MAX_FILES)}.`
+    );
+  }
+  if (notCompared.length > 0) {
+    const [verb, whose] = notCompared.length === 1 ? ["was", "its"] : ["were", "their"];
+    lines.push(
+      `- ${plural(notCompared.length, "file", "files")} did not fully parse or ${verb} too ` +
+        `large to read, so ${whose} definitions were not compared: ` +
+        `${listed(notCompared, MAX_FILES)}.`
     );
   }
   return lines;
@@ -125,10 +136,10 @@ async function describeBump(bump: Bump, fetchFn: FetchFn | undefined): Promise<s
 
 /**
  * Describes what changed inside each pip and uv package a pull request bumps, from the wheels on
- * PyPI. Reads the wheels as data and runs no package code. Checks at most ten packages per call,
- * and stops starting new ones two minutes after the first call of the process. Returns markdown
- * for the check details, or undefined when there is nothing to check. Never throws: a package
- * that can't be checked gets its reason instead.
+ * PyPI. Checks at most MAX_PACKAGES packages per call. Starts no package once TIME_LIMIT_MS has
+ * passed since the first call in the process that had a package to check. Returns markdown for
+ * the check details, or undefined when there is nothing to check. Never throws: a package that
+ * can't be checked gets its reason instead.
  */
 export async function describePackageDiffs(
   dependencies: DependencyFacts[],

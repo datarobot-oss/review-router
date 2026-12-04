@@ -151,6 +151,18 @@ describe("postGateCheck with details", () => {
     });
   });
 
+  it("cuts details to the text limit of a check run and says so", async () => {
+    const { octokit, update } = fakeOctokit();
+
+    await postGateCheck(octokit, "o", "r", "sha1", pass, undefined, undefined, async () =>
+      "x".repeat(70_000)
+    );
+    const { text } = update.mock.calls[0][0].output;
+
+    expect(text).toHaveLength(65_535);
+    expect(text.endsWith("\n\nThe details were cut to fit the check run.")).toBe(true);
+  });
+
   it("builds no details when the latest run already shows the same state", async () => {
     const { octokit } = fakeOctokit([run("success", "dependabot")]);
     const details = jest.fn();

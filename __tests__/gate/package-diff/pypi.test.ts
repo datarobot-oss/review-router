@@ -12,7 +12,7 @@ const file = (filename: string, over: Partial<ReleaseFile> = {}): ReleaseFile =>
   ...over,
 });
 
-function fakePyPI(files: ReleaseFile[], status = 200) {
+function fakePyPI(files: ReleaseFile[], status = 200, download = { status: 200, body: WHEEL }) {
   return jest.fn(async (url: string, _init: { signal: AbortSignal; redirect: "error" }) =>
     url.startsWith("https://pypi.org/")
       ? {
@@ -22,11 +22,10 @@ function fakePyPI(files: ReleaseFile[], status = 200) {
           arrayBuffer: async () => new ArrayBuffer(0),
         }
       : {
-          ok: true,
-          status: 200,
+          ok: download.status === 200,
+          status: download.status,
           json: async () => ({}),
-          arrayBuffer: async () =>
-            WHEEL.buffer.slice(WHEEL.byteOffset, WHEEL.byteOffset + WHEEL.length),
+          arrayBuffer: async () => new Uint8Array(download.body).buffer,
         }
   );
 }
@@ -52,6 +51,26 @@ describe("pickWheel", () => {
     expect(pickWheel(files)?.filename).toBe(
       "pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
     );
+  });
+
+  it("picks the CPython wheel of the highest Python version over PyPy and free-threaded builds", () => {
+    const files = [
+      file("pkg-1.0-pp39-pypy39_pp73-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"),
+      file("pkg-1.0-cp39-cp39-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"),
+      file("pkg-1.0-cp313-cp313t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"),
+      file("pkg-1.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"),
+      file("pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"),
+    ];
+
+    expect(pickWheel(files)?.filename).toBe(
+      "pkg-1.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+    );
+  });
+
+  it("picks a stable ABI wheel", () => {
+    const files = [file("pkg-1.0-cp39-abi3-manylinux_2_17_x86_64.whl")];
+
+    expect(pickWheel(files)?.filename).toBe("pkg-1.0-cp39-abi3-manylinux_2_17_x86_64.whl");
   });
 
   it("picks nothing from a release with only a source archive and other platforms", () => {
@@ -113,6 +132,23 @@ describe("fetchWheel", () => {
       "pkg-1.0-py3-none-any.whl is not hosted on files.pythonhosted.org."
     );
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails when the wheel download fails", async () => {
+    const fetchFn = fakePyPI([file("pkg-1.0-py3-none-any.whl")], 200, { status: 503, body: WHEEL });
+
+    await expect(fetchWheel("pkg", "1.0", fetchFn)).rejects.toThrow(
+      "Downloading pkg-1.0-py3-none-any.whl failed (HTTP 503)."
+    );
+  });
+
+  it("fails when the download is larger than the limit whatever size PyPI lists", async () => {
+    const body = Buffer.alloc(50 * 1024 * 1024 + 1);
+    const fetchFn = fakePyPI([file("pkg-1.0-py3-none-any.whl")], 200, { status: 200, body });
+
+    await expect(fetchWheel("pkg", "1.0", fetchFn)).rejects.toThrow(
+      "pkg-1.0-py3-none-any.whl is larger than 50 MiB."
+    );
   });
 
   it("fails when the download does not match the hash PyPI lists", async () => {

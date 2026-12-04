@@ -5,7 +5,8 @@ const WHEEL_HOST = "files.pythonhosted.org";
 const MAX_WHEEL_MIB = 50;
 const MAX_WHEEL_BYTES = MAX_WHEEL_MIB * 1024 * 1024;
 const TIMEOUT_MS = 30_000;
-const PURE_WHEEL = /-none-any\.whl$/;
+// A pure wheel for Python 3: a `py3` or `py3X` tag, alone or in a set such as `py2.py3`.
+const PURE_PY3_WHEEL = /-(?:[a-z0-9]+\.)*py3\d*(?:\.[a-z0-9]+)*-none-any\.whl$/;
 const LINUX_WHEEL = /manylinux\S*x86_64\.whl$/;
 // The Python, ABI and platform tags that end a wheel name: `-cp312-cp312-manylinux...whl`.
 const CPYTHON_TAGS = /-cp(\d)(\d+)-[^-]+-[^-]+\.whl$/;
@@ -50,7 +51,7 @@ function cpythonRank(filename: string): number | undefined {
 }
 
 /**
- * Picks the wheel to read: a pure Python wheel, else the manylinux x86-64 CPython wheel of the
+ * Picks the wheel to read: a pure Python 3 wheel, else the manylinux x86-64 CPython wheel of the
  * highest Python version, a regular build over a free-threaded one. Returns undefined when the
  * release has neither.
  */
@@ -58,7 +59,7 @@ export function pickWheel(files: ReleaseFile[]): ReleaseFile | undefined {
   const wheels = files
     .filter((file) => file.packagetype === "bdist_wheel")
     .sort((a, b) => a.filename.localeCompare(b.filename));
-  const pure = wheels.find((file) => PURE_WHEEL.test(file.filename));
+  const pure = wheels.find((file) => PURE_PY3_WHEEL.test(file.filename));
   if (pure) return pure;
   // On a tie the first name wins, and `-cp313-cp313-` sorts before free-threaded `-cp313-cp313t-`.
   let best: ReleaseFile | undefined;

@@ -27,6 +27,7 @@ const MODULE_CAPABILITIES = new Map<string, Capability>([
   ["dill", "deserialization"],
 ]);
 const DYNAMIC_BUILTINS = new Set(["eval", "exec", "compile", "__import__"]);
+const STRING_LITERALS = new Set(["String", "FormatString"]);
 const OS_PROCESS_FUNCTIONS = /^(system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?)$/;
 // `from . import x` and `from ... import x` start with these tokens.
 const RELATIVE_MARKERS = new Set([".", "Ellipsis"]);
@@ -149,21 +150,28 @@ function calledName(call: SyntaxNode, text: (node: SyntaxNode) => string): strin
   return `${text(object)}.${text(property)}`;
 }
 
-/** The parameter list of a definition without whitespace, comments or a trailing comma. */
+/**
+ * The parameter list of a definition without comments, a trailing comma, or whitespace outside
+ * string literals.
+ */
 function parameters(definition: SyntaxNode, source: string): string {
   const list = definition.getChild("ParamList");
   if (!list) return "()";
+  const squeezed = (from: number, to: number) => source.slice(from, to).replace(/\s+/g, "");
   let kept = "";
   let at = list.from;
   const cursor = list.cursor();
-  while (cursor.next() && cursor.from < list.to) {
-    if (cursor.name === "Comment") {
-      kept += source.slice(at, cursor.from);
+  let enter = true;
+  while (cursor.next(enter) && cursor.from < list.to) {
+    const literal = STRING_LITERALS.has(cursor.name);
+    enter = !literal;
+    if (literal || cursor.name === "Comment") {
+      kept += squeezed(at, cursor.from) + (literal ? source.slice(cursor.from, cursor.to) : "");
       at = cursor.to;
     }
   }
-  kept += source.slice(at, list.to);
-  return kept.replace(/\s+/g, "").replace(/,\)$/, ")");
+  kept += squeezed(at, list.to);
+  return kept.replace(/,\)$/, ")");
 }
 
 function unwrapDecorators(node: SyntaxNode): SyntaxNode | null {

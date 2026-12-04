@@ -4,7 +4,10 @@ import { FetchFn, fetchWheel } from "./pypi";
 
 const PYPI_ECOSYSTEMS = new Set(["pip", "uv"]);
 const MAX_PACKAGES = 10;
-const TIME_LIMIT_MS = 120_000;
+// Far more than a real package needs. With the downloads in flight and one file's parse on top,
+// a run still ends well inside the 10-minute job timeout of the setup guide.
+const TIME_LIMIT_MS = 300_000;
+const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
 const MAX_NAMES = 10;
 const MAX_FILES = 3;
 // Names and paths come from package authors. Keeping them on one line inside a code span stops
@@ -126,18 +129,25 @@ function renderDiff(diff: PackageDiff): string[] {
   return lines;
 }
 
-async function describeBump(bump: Bump, fetchFn: FetchFn | undefined): Promise<string[]> {
+async function describeBump(
+  bump: Bump,
+  fetchFn: FetchFn | undefined,
+  checkTime: () => void
+): Promise<string[]> {
   const [before, after] = await Promise.all([
     fetchWheel(bump.name, bump.previous, fetchFn),
     fetchWheel(bump.name, bump.version, fetchFn),
   ]);
-  return renderDiff(diffSnapshots(snapshotWheel(before), snapshotWheel(after)));
+  return renderDiff(
+    diffSnapshots(snapshotWheel(before, checkTime), snapshotWheel(after, checkTime))
+  );
 }
 
 /**
  * Describes what changed inside each pip and uv package a pull request bumps, from the wheels on
- * PyPI. Checks at most MAX_PACKAGES packages per call. Starts no package once TIME_LIMIT_MS has
- * passed since the first call in the process that had a package to check. Returns markdown for
+ * PyPI. Checks at most MAX_PACKAGES packages per call. Stops before the next package, or the next
+ * file of a package, once TIME_LIMIT_MS has passed since the first call in the process that had
+ * a package to check. Returns markdown for
  * the check details, or undefined when there is nothing to check. Never throws: a package that
  * can't be checked gets its reason instead.
  */
@@ -149,20 +159,21 @@ export async function describePackageDiffs(
   if (bumps.length === 0) return undefined;
   const now = options.now ?? Date.now;
   runDeadline ??= now() + TIME_LIMIT_MS;
+  const deadline = runDeadline;
+  const checkTime = () => {
+    if (now() > deadline) throw new Error(TIME_LIMIT_REASON);
+  };
 
   const sections: string[] = [];
   for (const bump of bumps.slice(0, MAX_PACKAGES)) {
     const heading = `### ${code(bump.name)} ${plain(bump.previous)} → ${plain(bump.version)}`;
     let body: string[];
-    if (now() > runDeadline) {
-      body = ["Not checked: the time limit for package diffs in this run ran out."];
-    } else {
-      try {
-        body = await describeBump(bump, options.fetchFn);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        body = [`Not checked: ${sentence(plain(reason))}`];
-      }
+    try {
+      checkTime();
+      body = await describeBump(bump, options.fetchFn, checkTime);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      body = [`Not checked: ${sentence(plain(reason))}`];
     }
     sections.push([heading, "", ...body].join("\n"));
   }

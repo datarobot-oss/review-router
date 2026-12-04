@@ -163,13 +163,41 @@ describe("postGateCheck with details", () => {
     expect(text.endsWith("\n\nThe details were cut to fit the check run.")).toBe(true);
   });
 
-  it("builds no details when the latest run already shows the same state", async () => {
-    const { octokit } = fakeOctokit([run("success", "dependabot")]);
+  it("builds no details when the latest run already shows the same state with details", async () => {
+    const { octokit } = fakeOctokit([
+      { ...run("success", "dependabot"), output: { title: "t", summary: "s", text: "## Diff" } },
+    ]);
     const details = jest.fn();
 
     await postGateCheck(octokit, "o", "r", "sha1", pass, undefined, undefined, details);
 
     expect(details).not.toHaveBeenCalled();
+  });
+
+  it("adds the details to the latest run when it shows the same state without them", async () => {
+    const { octokit, create, update } = fakeOctokit([
+      { ...run("success", "dependabot"), id: 7, output: { title: "t", summary: "s", text: null } },
+    ]);
+
+    const posted = await postGateCheck(
+      octokit,
+      "o",
+      "r",
+      "sha1",
+      pass,
+      undefined,
+      undefined,
+      async () => "## Package diff"
+    );
+
+    expect(posted).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      owner: "o",
+      repo: "r",
+      check_run_id: 7,
+      output: { title: "t", summary: "s", text: "## Package diff" },
+    });
   });
 
   it("leaves the run as posted when there are no details", async () => {

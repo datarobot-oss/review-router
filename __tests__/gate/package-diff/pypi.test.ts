@@ -41,6 +41,30 @@ describe("pickWheel", () => {
     expect(pickWheel(files)?.filename).toBe("pkg-1.0-py3-none-any.whl");
   });
 
+  it("picks the Python 3 pure wheel over the Python 2 one", () => {
+    const files = [file("pkg-1.0-py2-none-any.whl"), file("pkg-1.0-py3-none-any.whl")];
+
+    expect(pickWheel(files)?.filename).toBe("pkg-1.0-py3-none-any.whl");
+  });
+
+  it("picks a pure wheel tagged for both Python 2 and 3", () => {
+    const files = [
+      file("pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"),
+      file("pkg-1.0-py2.py3-none-any.whl"),
+    ];
+
+    expect(pickWheel(files)?.filename).toBe("pkg-1.0-py2.py3-none-any.whl");
+  });
+
+  it("skips a pure wheel only for Python 2", () => {
+    const files = [
+      file("pkg-1.0-py2-none-any.whl"),
+      file("pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"),
+    ];
+
+    expect(pickWheel(files)?.filename).toBe("pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.whl");
+  });
+
   it("falls back to the Linux x86-64 wheel of the newest Python", () => {
     const files = [
       file("pkg-1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"),

@@ -51,6 +51,17 @@ function fakeIndex(releases: Record<string, WheelEntry[]>) {
   });
 }
 
+/** The fake PyPI of `fakeIndex`, each of whose responses arrives after the time limit. */
+function slowIndex(releases: Record<string, WheelEntry[]>) {
+  const index = fakeIndex(releases);
+  let time = 0;
+  const fetchFn = jest.fn(async (url: string, init: { signal: AbortSignal; redirect: "error" }) => {
+    time = 301_000;
+    return index(url, init);
+  });
+  return { fetchFn, now: () => time };
+}
+
 describe("describePackageDiffs", () => {
   it("returns nothing when no pip or uv dependency has both versions", async () => {
     const fetchFn = fakeIndex({});
@@ -205,27 +216,39 @@ describe("describePackageDiffs", () => {
     expect(report).toContain("2 more packages were not checked.");
   });
 
+  it("stops reading a package when the time limit runs out during its downloads", async () => {
+    const wheel = [{ path: "pkg/m.py", content: "import subprocess\n" }];
+    const slow = slowIndex({ "a@1.0": wheel, "a@1.1": wheel });
+
+    const report = await describePackageDiffs([dep("a", "1.0", "1.1")], slow);
+
+    expect(report).toContain(
+      "### `a` 1.0 → 1.1\n\nNot checked: the time limit for package diffs in this run ran out."
+    );
+  });
+
   it("stops downloading once the time limit has run out", async () => {
     const wheel = [{ path: "pkg/m.py", content: "x = 1\n" }];
-    const fetchFn = fakeIndex({ "a@1.0": wheel, "a@1.1": wheel, "b@1.0": wheel, "b@1.1": wheel });
-    const now = jest.fn().mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(121_000);
+    const slow = slowIndex({ "a@1.0": wheel, "a@1.1": wheel, "b@1.0": wheel, "b@1.1": wheel });
 
-    const report = await describePackageDiffs([dep("a", "1.0", "1.1"), dep("b", "1.0", "1.1")], {
-      fetchFn,
-      now,
-    });
+    const report = await describePackageDiffs(
+      [dep("a", "1.0", "1.1"), dep("b", "1.0", "1.1")],
+      slow
+    );
 
     expect(report).toContain(
       "### `b` 1.0 → 1.1\n\nNot checked: the time limit for package diffs in this run ran out."
     );
-    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(slow.fetchFn).toHaveBeenCalledTimes(4);
   });
 
   it("shares the time limit across the pull requests of one run", async () => {
     const wheel = [{ path: "pkg/m.py", content: "x = 1\n" }];
     const fetchFn = fakeIndex({ "a@1.0": wheel, "a@1.1": wheel, "b@1.0": wheel, "b@1.1": wheel });
-    const now = jest.fn().mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(121_000);
+    let time = 0;
+    const now = () => time;
     await describePackageDiffs([dep("a", "1.0", "1.1")], { fetchFn, now });
+    time = 301_000;
 
     const report = await describePackageDiffs([dep("b", "1.0", "1.1")], { fetchFn, now });
 

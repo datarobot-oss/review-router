@@ -99,8 +99,11 @@ describe("scanModule definitions", () => {
   });
 
   it("gives the same parameter list despite whitespace, comments and a trailing comma", () => {
-    const compact = scanModule("pkg/m.py", "def f(a, b=1): ...\n");
-    const spread = scanModule("pkg/m.py", "def f(\n    a,  # first\n    b = 1,\n): ...\n");
+    const compact = scanModule("pkg/m.py", 'def f(a, b=1, sep=" "): ...\n');
+    const spread = scanModule(
+      "pkg/m.py",
+      'def f(\n    a,  # first\n    b = 1,\n    sep = " ",\n): ...\n'
+    );
 
     expect(spread.definitions.get("pkg.m.f")).toBe(compact.definitions.get("pkg.m.f"));
   });
@@ -108,6 +111,19 @@ describe("scanModule definitions", () => {
   it("gives a different parameter list when a default changes", () => {
     const before = scanModule("pkg/m.py", "def f(a, b=1): ...\n");
     const after = scanModule("pkg/m.py", "def f(a, b=2): ...\n");
+
+    expect(after.definitions.get("pkg.m.f")).not.toBe(before.definitions.get("pkg.m.f"));
+  });
+
+  it("keeps an f-string default as written", () => {
+    const scan = scanModule("pkg/m.py", "def f(x = f\"{'a b'} c\"): ...\n");
+
+    expect(scan.definitions.get("pkg.m.f")).toBe("(x=f\"{'a b'} c\")");
+  });
+
+  it("gives a different parameter list when only the spaces inside a string default change", () => {
+    const before = scanModule("pkg/m.py", 'def f(sep=""): ...\n');
+    const after = scanModule("pkg/m.py", 'def f(sep=" "): ...\n');
 
     expect(after.definitions.get("pkg.m.f")).not.toBe(before.definitions.get("pkg.m.f"));
   });

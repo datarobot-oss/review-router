@@ -23,6 +23,21 @@ describe("snapshotWheel", () => {
     expect([...wheel.startupHooks]).toEqual(["pkg.pth"]);
     expect([...wheel.unparsed]).toEqual(["pkg/broken.py"]);
   });
+
+  it("stops before a later file when the caller throws", () => {
+    const archive = buildWheel([
+      { path: "pkg/a.py", content: "x = 1\n" },
+      { path: "pkg/b.py", content: "y = 2\n" },
+    ]);
+    const beforeEachFile = jest
+      .fn()
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new Error("out of time");
+      });
+
+    expect(() => snapshotWheel(archive, beforeEachFile)).toThrow("out of time");
+  });
 });
 
 describe("snapshotWheel startup hooks", () => {
@@ -81,6 +96,28 @@ describe("diffSnapshots", () => {
     expect(diffSnapshots(before, after).newUses).toEqual([
       { use: "requests", capability: "network", files: ["pkg/b.py"], newToPackage: false },
     ]);
+  });
+
+  it("does not call a use new to the package when the old version had a file too large to read", () => {
+    const before = snapshot([
+      { path: "pkg/big.py", content: "#".repeat(2 * 1024 * 1024 + 1) },
+      { path: "pkg/m.py", content: "x = 1\n" },
+    ]);
+    const after = snapshot([{ path: "pkg/m.py", content: "import subprocess\n" }]);
+
+    expect(diffSnapshots(before, after).newUses).toEqual([
+      { use: "subprocess", capability: "process", files: ["pkg/m.py"], newToPackage: false },
+    ]);
+  });
+
+  it("leaves out the uses of a file the old version was too large to read and names it", () => {
+    const before = snapshot([{ path: "pkg/big.py", content: "#".repeat(2 * 1024 * 1024 + 1) }]);
+    const after = snapshot([{ path: "pkg/big.py", content: "import subprocess\n" }]);
+
+    const diff = diffSnapshots(before, after);
+
+    expect(diff.newUses).toEqual([]);
+    expect(diff.notRead).toEqual(["pkg/big.py"]);
   });
 
   it("reports nothing for uses that stay in the same files", () => {

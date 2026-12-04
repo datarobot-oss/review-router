@@ -31,7 +31,7 @@ export interface NewUse {
   capability: Capability;
   /** Files of the new version that use it and did not in the old one. */
   files: string[];
-  /** True when no file of the old version used it. */
+  /** True when no file of the old version used it and every file of the old version was read. */
   newToPackage: boolean;
 }
 
@@ -49,12 +49,19 @@ export interface PackageDiff {
    * definitions are not compared.
    */
   notCompared: string[];
-  /** Files of the new version too large to read, so their uses were not checked. */
+  /**
+   * Files whose uses were not checked: too large to read in the new version, or in the old
+   * version when the new one makes a use in them.
+   */
   notRead: string[];
 }
 
-/** Reads the facts of a wheel without running any of its code. Throws a WheelError. */
-export function snapshotWheel(archive: Buffer): PackageSnapshot {
+/**
+ * Reads the facts of a wheel without running any of its code. Calls `beforeEachFile`, when
+ * given, before it parses each Python file, so the caller can stop the read by throwing. Throws
+ * a WheelError, or what `beforeEachFile` throws.
+ */
+export function snapshotWheel(archive: Buffer, beforeEachFile?: () => void): PackageSnapshot {
   const wheel = readWheel(archive);
   const snapshot: PackageSnapshot = {
     pythonFiles: wheel.sources.size + wheel.skipped.length,
@@ -65,6 +72,7 @@ export function snapshotWheel(archive: Buffer): PackageSnapshot {
     startupHooks: new Set(wheel.paths.filter((path) => STARTUP_HOOK.test(path))),
   };
   for (const [path, source] of wheel.sources) {
+    beforeEachFile?.();
     const scan = scanModule(path, source);
     if (!scan.parsed) snapshot.unparsed.add(path);
     for (const [name, signature] of scan.definitions) {
@@ -105,12 +113,19 @@ export function diffSnapshots(before: PackageSnapshot, after: PackageSnapshot): 
     .map(([name]) => name);
 
   const newUses: NewUse[] = [];
+  const notRead = new Set(after.skipped);
   for (const [use, files] of after.uses) {
-    const earlier = before.uses.get(use);
-    const fresh = [...files].filter((file) => !earlier?.has(file)).sort();
     const capability = capabilityOf(use);
-    if (fresh.length > 0 && capability) {
-      newUses.push({ use, capability, files: fresh, newToPackage: !earlier });
+    if (!capability) continue;
+    const earlier = before.uses.get(use);
+    const fresh: string[] = [];
+    for (const file of files) {
+      if (before.skipped.has(file)) notRead.add(file);
+      else if (!earlier?.has(file)) fresh.push(file);
+    }
+    if (fresh.length > 0) {
+      const newToPackage = !earlier && before.skipped.size === 0;
+      newUses.push({ use, capability, files: fresh.sort(), newToPackage });
     }
   }
   newUses.sort(
@@ -128,6 +143,6 @@ export function diffSnapshots(before: PackageSnapshot, after: PackageSnapshot): 
       .filter((hook) => !before.startupHooks.has(hook))
       .sort(),
     notCompared: [...notCompared].sort(),
-    notRead: [...after.skipped].sort(),
+    notRead: [...notRead].sort(),
   };
 }

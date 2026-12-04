@@ -1,0 +1,99 @@
+const PUBLIC_REGISTRY = "https://registry.npmjs.org/";
+const NODE_MODULES = "/node_modules/";
+
+/** One package that a lockfile adds or moves to another version. */
+export interface LockChange {
+  name: string;
+  /** The version before, or undefined when the package is new to the lockfile. */
+  previous?: string;
+  version: string;
+  /** True when the lockfile resolves the package from the public npm registry. */
+  fromPublicRegistry: boolean;
+}
+
+interface LockEntry {
+  name: string;
+  version: string;
+  fromPublicRegistry: boolean;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The `packages` map of a lockfile, or undefined for a lockfile without one. */
+function readPackages(text: string, side: "base" | "head"): Record<string, unknown> | undefined {
+  let lockfile: unknown;
+  try {
+    lockfile = JSON.parse(text);
+  } catch {
+    throw new Error(`The ${side} package-lock.json is not valid JSON.`);
+  }
+  const packages = isObject(lockfile) ? lockfile.packages : undefined;
+  return isObject(packages) ? packages : undefined;
+}
+
+/**
+ * The installed packages of a `packages` map by lockfile key. Leaves out the root, links, which
+ * have no version, and entries outside `node_modules`, such as workspace folders. Takes the name
+ * from the `name` field of an aliased package, else from the key after its last `node_modules/`.
+ */
+function installedPackages(packages: Record<string, unknown> | undefined): Map<string, LockEntry> {
+  const installed = new Map<string, LockEntry>();
+  for (const [key, entry] of Object.entries(packages ?? {})) {
+    // The leading slash lets a key that starts with `node_modules/` match too.
+    const padded = `/${key}`;
+    const folder = padded.lastIndexOf(NODE_MODULES);
+    if (folder < 0 || !isObject(entry) || typeof entry.version !== "string") continue;
+    installed.set(key, {
+      name:
+        typeof entry.name === "string" ? entry.name : padded.slice(folder + NODE_MODULES.length),
+      version: entry.version,
+      fromPublicRegistry:
+        typeof entry.resolved === "string" && entry.resolved.startsWith(PUBLIC_REGISTRY),
+    });
+  }
+  return installed;
+}
+
+/**
+ * Lists the packages that `head` adds or moves to another version, compared with `base`. A
+ * version that `base` has for the package anywhere in its tree counts as unchanged. The previous
+ * version is the one at the same place in the tree, else the only one `base` has. Treats a
+ * missing `base`, or one without a `packages` map, as empty. Returns undefined when `head` has
+ * no `packages` map, as in lockfile version 1, so the caller can fall back. Throws an Error when
+ * a lockfile isn't JSON.
+ */
+export function changedPackages(base: string | undefined, head: string): LockChange[] | undefined {
+  const headPackages = readPackages(head, "head");
+  if (!headPackages) return undefined;
+  const before = installedPackages(base === undefined ? undefined : readPackages(base, "base"));
+  const versionsBefore = new Map<string, Set<string>>();
+  for (const { name, version } of before.values()) {
+    versionsBefore.set(name, (versionsBefore.get(name) ?? new Set()).add(version));
+  }
+
+  const changes: LockChange[] = [];
+  for (const [key, { name, version, fromPublicRegistry }] of installedPackages(headPackages)) {
+    const known = versionsBefore.get(name);
+    if (known?.has(version)) continue;
+    const samePlace = before.get(key);
+    const previous =
+      samePlace?.name === name ? samePlace.version : known?.size === 1 ? [...known][0] : undefined;
+    changes.push({ name, previous, version, fromPublicRegistry });
+  }
+  return mergeChanges([changes]);
+}
+
+/** Joins lists of changes into one, keeping the first of each name and version pair once. */
+export function mergeChanges(lists: LockChange[][]): LockChange[] {
+  const seen = new Set<string>();
+  const merged: LockChange[] = [];
+  for (const change of lists.flat()) {
+    const key = JSON.stringify([change.name, change.previous, change.version]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(change);
+  }
+  return merged;
+}

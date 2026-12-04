@@ -6,7 +6,7 @@ import { decideGate, GateDecision } from "./decide";
 import { Enrollment, loadEnrollment } from "./enroll";
 import { GateAppMismatchError } from "./errors";
 import { collectFacts, currentHead } from "./facts";
-import { describePackageDiffs } from "./package-diff/report";
+import { describeDependencyDiffs } from "./package-diff";
 
 const PULL_ACTIONS = new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
 const REVIEW_ACTIONS = new Set(["submitted", "dismissed"]);
@@ -166,7 +166,16 @@ async function gatePull(
     // A queue entry's result sits on the queue commit, where no reviewer reads a report.
     const { dependencies } = found.facts;
     const details =
-      !queueSha && dependencies.length > 0 ? () => describePackageDiffs(dependencies) : undefined;
+      !queueSha && dependencies.length > 0
+        ? () =>
+            describeDependencyDiffs(
+              octokit,
+              owner,
+              repo,
+              { baseSha: found.baseSha, headSha: found.facts.headSha, files: found.facts.files },
+              dependencies
+            )
+        : undefined;
     const posted = await postGateCheck(
       octokit,
       owner,

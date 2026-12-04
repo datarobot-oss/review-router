@@ -142,6 +142,16 @@ describe("collectFacts", () => {
     expect(state).toBe("open");
   });
 
+  it("reads the base commit of the pull request", async () => {
+    const { octokit } = fakeOctokit({
+      pr: { base: { ref: "main", sha: "b1", repo: { full_name: "o/r" } } },
+    });
+
+    const { baseSha } = await collectFacts(octokit, "o", "r", 7);
+
+    expect(baseSha).toBe("b1");
+  });
+
   it("lists a renamed file under both names", async () => {
     const { octokit } = fakeOctokit({
       files: [{ filename: "new.txt", previous_filename: ".github/workflows/old.yml" }],

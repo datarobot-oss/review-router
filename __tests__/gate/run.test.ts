@@ -4,7 +4,7 @@ import { hasGateCheck, postGateCheck } from "../../src/gate/check";
 import { collectFacts, currentHead } from "../../src/gate/facts";
 import { loadEnrollment } from "../../src/gate/enroll";
 import { GateFacts } from "../../src/gate/decide";
-import { describePackageDiffs } from "../../src/gate/package-diff/report";
+import { describeDependencyDiffs } from "../../src/gate/package-diff";
 import * as core from "@actions/core";
 import { Octokit } from "../../src/types";
 
@@ -12,7 +12,7 @@ jest.mock("@actions/core");
 jest.mock("../../src/gate/check");
 jest.mock("../../src/gate/facts");
 jest.mock("../../src/gate/enroll");
-jest.mock("../../src/gate/package-diff/report");
+jest.mock("../../src/gate/package-diff");
 
 const REF = { owner: "o", repo: "r", runUrl: "https://run" };
 const repository = { default_branch: "main" };
@@ -178,6 +178,7 @@ function fakeOctokit(pulls: object[] = []) {
 const found = (over: object = {}) => ({
   facts: humanFacts,
   baseRef: "main",
+  baseSha: "b0",
   state: "open",
   ...over,
 });
@@ -251,13 +252,20 @@ describe("runGate", () => {
       },
     ];
     jest.mocked(collectFacts).mockResolvedValue(found({ facts: { ...humanFacts, dependencies } }));
-    jest.mocked(describePackageDiffs).mockResolvedValue("## Package diff");
+    jest.mocked(describeDependencyDiffs).mockResolvedValue("## Package diff");
+    const octokit = fakeOctokit() as unknown as Octokit;
 
-    await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
+    await runGate(octokit, pullEvent(), REF);
     const details = jest.mocked(postGateCheck).mock.calls[0][7];
 
     expect(await details?.()).toBe("## Package diff");
-    expect(describePackageDiffs).toHaveBeenCalledWith(dependencies);
+    expect(describeDependencyDiffs).toHaveBeenCalledWith(
+      octokit,
+      "o",
+      "r",
+      { baseSha: "b0", headSha: "h1", files: ["a.txt"] },
+      dependencies
+    );
   });
 
   it("adds no details to a merge queue entry", async () => {

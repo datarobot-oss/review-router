@@ -100,9 +100,9 @@ function inflate(archive: Buffer, limits: TarballLimits): Buffer {
  * of its `.js`, `.cjs` and `.mjs` files. Drops the top folder of each path, as npm does, and
  * reads long paths from PAX headers and the ustar prefix field. Skips a script larger than
  * `limits.maxFileBytes`. Throws a TarballError when the data isn't gzip, isn't a tar archive or
- * is truncated, has more than `limits.maxEntries` entries, inflates past the limit that
- * `limits.maxTotalBytes` and `limits.maxEntries` imply, or its files hold more than
- * `limits.maxTotalBytes` together.
+ * is truncated, has more than `limits.maxEntries` entries, inflates to more than
+ * `limits.maxTotalBytes` plus the header room for `limits.maxEntries` entries, or its files hold
+ * more than `limits.maxTotalBytes` together.
  */
 export function readTarball(
   archive: Buffer,

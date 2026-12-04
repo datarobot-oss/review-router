@@ -84,9 +84,9 @@ function renderDiff(diff: NpmDiff): string[] {
     );
   }
   if (unparsed.length > 0) {
-    const [verb, whose] = unparsed.length === 1 ? ["did", "its"] : ["did", "their"];
+    const whose = unparsed.length === 1 ? "its" : "their";
     lines.push(
-      `- ${plural(unparsed.length, "file", "files")} ${verb} not fully parse, so ${whose} ` +
+      `- ${plural(unparsed.length, "file", "files")} did not fully parse, so ${whose} ` +
         `uses may be incomplete: ${listed(unparsed, MAX_FILES)}.`
     );
   }

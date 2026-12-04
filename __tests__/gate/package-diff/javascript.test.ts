@@ -91,6 +91,8 @@ describe("scanScript hosts", () => {
     ['"https://[2606:4700::1111]/x"', ["[2606:4700::1111]"]],
     ['"http://[2606:4700::ABCD]:8080/x"', ["[2606:4700::abcd]"]],
     ['"https://user@[2606:4700::1111]/x"', ["[2606:4700::1111]"]],
+    ['"https://api.site.dev?to=a@mail.site.dev"', ["api.site.dev"]],
+    ['"https://api.site.dev#a@mail.site.dev"', ["api.site.dev"]],
   ])("finds the hosts in `%s`", (source, expected) => {
     expect([...scanScript(source).hosts]).toEqual(expected);
   });

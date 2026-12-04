@@ -32,7 +32,7 @@ const OBFUSCATED_NAME = /^_0x[0-9a-f]{4,}$/;
 // belong to it, but not before `${` or a further label, which mean the template builds the rest
 // of the host at run time.
 const URL_HOST =
-  /https?:\/\/(?:[^\s/@"'`\\]*@)?(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?![\w${-]|\.[\w$])/gi;
+  /https?:\/\/(?:[^\s/?#@"'`\\]*@)?(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?![\w${-]|\.[\w$])/gi;
 // Hosts that are reserved for examples and tests, with their subdomains.
 const RESERVED_HOSTS = [
   "localhost",

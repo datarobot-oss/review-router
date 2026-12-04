@@ -14,8 +14,15 @@ export interface GoModuleChange {
   public?: boolean;
 }
 
-/** A `go.sum` zip line: `<path> <version> h1:<base64>`. A `/go.mod` line has a `/` in its version. */
-const ZIP_LINE = /^(\S+) (v[^\s/]+) (h1:[A-Za-z0-9+/]+=*)$/;
+/**
+ * The whitespace that Go's `strings.Fields` splits on. JavaScript's `\s` also matches U+FEFF and
+ * lacks U+0085.
+ */
+const FIELD_SEPARATOR =
+  /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+/** The version field of a zip line. A `/go.mod` line has a `/` in its version. */
+const VERSION_FIELD = /^v[^/]+$/;
+const HASH_FIELD = /^h1:[A-Za-z0-9+/]+=*$/;
 
 const SEMVER =
   /^v(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?)?)?$/;
@@ -86,13 +93,18 @@ export function compareVersions(a: string, b: string): number {
   return comparePrerelease(left.prerelease, right.prerelease);
 }
 
-/** The zip hash of each version by module path, from the zip lines of a `go.sum` file. */
+/**
+ * The zip hash of each version by module path, from the zip lines of a `go.sum` file. Splits each
+ * line into fields on any run of whitespace, as the go command does, and reads only a line of 3
+ * fields, `<path> <version> h1:<base64>`.
+ */
 function zipHashes(goSum: string | undefined): Map<string, Map<string, string>> {
   const modules = new Map<string, Map<string, string>>();
-  for (const line of (goSum ?? "").split(/\r?\n/)) {
-    const match = ZIP_LINE.exec(line);
-    if (!match) continue;
-    const [, path, version, hash] = match;
+  for (const line of (goSum ?? "").split("\n")) {
+    const fields = line.split(FIELD_SEPARATOR).filter((field) => field !== "");
+    if (fields.length !== 3) continue;
+    const [path, version, hash] = fields;
+    if (!VERSION_FIELD.test(version) || !HASH_FIELD.test(hash)) continue;
     const versions = modules.get(path) ?? new Map<string, string>();
     if (!versions.has(version)) versions.set(version, hash);
     modules.set(path, versions);

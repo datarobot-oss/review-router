@@ -153,11 +153,66 @@ describe("changedModules", () => {
       "a.io/m v1.0.0",
       "a.io/m v1.0.0 sha256:AAA=",
       "a.io/m garbage h1:AAA=",
-      "a.io/m v1.0.0 h1:AAA= extra",
-      "a.io/m  v1.0.0 h1:AAA=",
       "b.io/n v2.0.0 h1:BBB=",
       "",
     ].join("\n");
+
+    expect(changedModules(undefined, head)).toEqual([
+      { path: "b.io/n", version: "v2.0.0", hash: "h1:BBB=" },
+    ]);
+  });
+
+  it("reads a line separated by a tab and repeated spaces as a change", () => {
+    const base = goSum("a.io/m v1.0.0 h1:AAA=");
+    const head = "a.io/m\tv1.1.0    h1:CCC=\n";
+
+    expect(changedModules(base, head)).toEqual([
+      {
+        path: "a.io/m",
+        previous: "v1.0.0",
+        previousHash: "h1:AAA=",
+        version: "v1.1.0",
+        hash: "h1:CCC=",
+      },
+    ]);
+  });
+
+  it("ignores whitespace around the fields of a line", () => {
+    const head = " \t a.io/m v1.1.0 h1:CCC= \t \n";
+
+    expect(changedModules(undefined, head)).toEqual([
+      { path: "a.io/m", version: "v1.1.0", hash: "h1:CCC=" },
+    ]);
+  });
+
+  it.each([
+    { name: "a no-break space", separator: "\u00a0" },
+    { name: "a next line character", separator: "\u0085" },
+    { name: "an em space", separator: "\u2003" },
+    { name: "an ideographic space", separator: "\u3000" },
+    { name: "a vertical tab", separator: "\v" },
+    { name: "a form feed", separator: "\f" },
+    { name: "a carriage return", separator: "\r" },
+  ])("reads fields separated by $name as the go command does", ({ separator }) => {
+    const head = `a.io/m${separator}v1.1.0${separator}h1:CCC=\n`;
+
+    expect(changedModules(undefined, head)).toEqual([
+      { path: "a.io/m", version: "v1.1.0", hash: "h1:CCC=" },
+    ]);
+  });
+
+  it("does not split fields on a byte order mark, which the go command keeps in a field", () => {
+    const head = "a.io/m\ufeffv1.1.0 h1:CCC=\n";
+
+    expect(changedModules(undefined, head)).toEqual([]);
+  });
+
+  it.each([
+    { fields: 1, line: "a.io/m" },
+    { fields: 2, line: "a.io/m v1.0.0" },
+    { fields: 4, line: "a.io/m v1.0.0 h1:AAA= extra" },
+  ])("ignores a line with $fields field(s)", ({ line }) => {
+    const head = goSum(line, "b.io/n v2.0.0 h1:BBB=");
 
     expect(changedModules(undefined, head)).toEqual([
       { path: "b.io/n", version: "v2.0.0", hash: "h1:BBB=" },

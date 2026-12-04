@@ -17,13 +17,37 @@ const IMPORT_CAPABILITIES = new Map<string, Capability>([
   ["net/smtp", "network"],
   ["crypto/tls", "network"],
 ]);
-const BASE64_BLOB = /[A-Za-z0-9+/=]{200,}/;
+const BASE64_RUN = /[A-Za-z0-9+/=]+/g;
+const BLOB_LENGTH = 200;
 const LINKNAME_DIRECTIVE = /^\/\/go:linkname(?:\s|$)/;
 // The parser may nest or drop a declaration that follows a syntax error, so a file with an
 // error node is searched by text as well.
 const INIT_DECLARATION = /^func\s+init\s*\(/m;
-// Imports come first in a Go file, so the text from the first declaration on holds none.
-const FIRST_DECLARATION = /^(?:func|type|var|const)\b/m;
+const SIMPLE_ESCAPES = new Map([
+  ["a", "\x07"],
+  ["b", "\b"],
+  ["f", "\f"],
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+  ["v", "\v"],
+  ["\\", "\\"],
+  ['"', '"'],
+]);
+// One escape sequence of a Go interpreted string, a run of plain text, or a lone backslash.
+const ESCAPE_OR_TEXT =
+  /\\(?:x([0-9a-fA-F]{2})|([0-7]{3})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([abfnrtv\\"]))|[^\\]+|\\/g;
+// The tokens of the package clause and the import declarations. `TRIVIA` is one run of white space
+// or one comment between them.
+const TRIVIA = /[ \t\r\n]+|\/\/[^\n]*|\/\*[\s\S]*?\*\//y;
+const IDENTIFIER = /[\p{L}_][\p{L}\p{Nd}_]*/uy;
+const IMPORT_NAME = /[\p{L}_][\p{L}\p{Nd}_]*|\./uy;
+const PACKAGE_KEYWORD = /package(?![\p{L}\p{Nd}_])/uy;
+const IMPORT_KEYWORD = /import(?![\p{L}\p{Nd}_])/uy;
+const SEMICOLON = /;/y;
+const OPEN_PAREN = /\(/y;
+const CLOSE_PAREN = /\)/y;
+const BYTE_ORDER_MARK = "\uFEFF";
 
 /**
  * Imports that make a package able to run commands. A package with an `init()` function and one
@@ -39,7 +63,7 @@ export const RUNS_COMMANDS: ReadonlySet<string> = new Set([
 
 /** What a scan finds in one Go source file. */
 export interface GoFileScan {
-  /** Import paths, such as `os/exec`, `unsafe` or `C`. */
+  /** Import paths as the Go compiler reads them, such as `os/exec`, `unsafe` or `C`. */
   imports: Set<string>;
   /** True when the file declares a top-level function named `init`. */
   init: boolean;
@@ -59,10 +83,56 @@ export function goCapability(importPath: string): Capability | undefined {
   return IMPORT_CAPABILITIES.get(importPath);
 }
 
-/** The import path of an `ImportSpec`, without its quotes, or undefined when it has none. */
-function importPath(spec: SyntaxNode, source: string): string | undefined {
+/**
+ * True when `text` has a run of 200 or more base64 characters. The runs are found with a loop
+ * because a `{200,}` pattern overflows the regular expression stack on a run of millions.
+ */
+function hasBlob(text: string): boolean {
+  for (const run of text.matchAll(BASE64_RUN)) {
+    if (run[0].length >= BLOB_LENGTH) return true;
+  }
+  return false;
+}
+
+/** The decoded text of an interpreted string body, or undefined when it has an invalid escape. */
+function unquote(body: string): string | undefined {
+  const chunks: Buffer[] = [];
+  for (const match of body.matchAll(ESCAPE_OR_TEXT)) {
+    const [text, hex, octal, unicode, wideUnicode, simple] = match;
+    if (hex || octal) {
+      const byte = parseInt(hex ?? octal, hex ? 16 : 8);
+      if (byte > 0xff) return undefined;
+      chunks.push(Buffer.from([byte]));
+    } else if (unicode || wideUnicode) {
+      const codePoint = parseInt(unicode ?? wideUnicode, 16);
+      if (codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return undefined;
+      chunks.push(Buffer.from(String.fromCodePoint(codePoint)));
+    } else if (simple) {
+      chunks.push(Buffer.from(SIMPLE_ESCAPES.get(simple) ?? simple));
+    } else if (text === "\\") {
+      return undefined;
+    } else {
+      chunks.push(Buffer.from(text));
+    }
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * The import path that a string literal names, as the Go compiler reads it: a raw string as it is
+ * and an interpreted string with its escapes decoded. A string with an invalid escape keeps its
+ * text. Returns undefined when `literal` has no closing quote.
+ */
+function importPath(literal: string): string | undefined {
+  if (literal.length < 2 || !literal.endsWith(literal[0])) return undefined;
+  const body = literal.slice(1, -1);
+  return literal.startsWith("`") ? body : (unquote(body) ?? body);
+}
+
+/** The import path of an `ImportSpec`, or undefined when it has no complete string. */
+function specPath(spec: SyntaxNode, source: string): string | undefined {
   const literal = spec.getChild("String");
-  return literal ? source.slice(literal.from + 1, literal.to - 1) : undefined;
+  return literal ? importPath(source.slice(literal.from, literal.to)) : undefined;
 }
 
 /**
@@ -86,7 +156,7 @@ export function scanGoFile(source: string): GoFileScan {
       if (ref.type.isError) {
         hasError = true;
       } else if (ref.name === "ImportSpec") {
-        const path = importPath(ref.node, source);
+        const path = specPath(ref.node, source);
         if (path !== undefined) scan.imports.add(path);
       } else if (ref.name === "FunctionDecl") {
         const name = ref.node.getChild("DefName");
@@ -98,7 +168,7 @@ export function scanGoFile(source: string): GoFileScan {
       } else if (ref.name === "String") {
         const text = source.slice(ref.from, ref.to);
         addHosts(text, scan.hosts);
-        scan.blob ||= BASE64_BLOB.test(text);
+        scan.blob ||= hasBlob(text);
       }
       return undefined;
     },
@@ -107,8 +177,65 @@ export function scanGoFile(source: string): GoFileScan {
   return scan;
 }
 
-/** The import paths of one Go source file, read from the text before its first declaration. */
+/**
+ * The import paths of one Go source file, read like `go/parser` in `ImportsOnly` mode without a
+ * parse: the package clause, then the import declarations, with comments skipped between tokens.
+ * Reading stops at the first token that does not belong there and returns the paths read so far.
+ */
 export function scanGoImports(source: string): Set<string> {
-  const end = source.search(FIRST_DECLARATION);
-  return scanGoFile(end === -1 ? source : source.slice(0, end)).imports;
+  const imports = new Set<string>();
+  let position = source.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK.length : 0;
+
+  const skipTrivia = () => {
+    TRIVIA.lastIndex = position;
+    while (TRIVIA.test(source)) position = TRIVIA.lastIndex;
+  };
+  // Skips trivia, then takes the token that `pattern` matches at the position, if any.
+  const take = (pattern: RegExp): string | undefined => {
+    skipTrivia();
+    pattern.lastIndex = position;
+    const token = pattern.exec(source)?.[0];
+    if (token !== undefined) position = pattern.lastIndex;
+    return token;
+  };
+  // A loop, not a pattern: a pattern that repeats a group overflows the regular expression stack
+  // on a literal of a few million characters.
+  const takeString = (): string | undefined => {
+    skipTrivia();
+    const quote = source[position];
+    if (quote !== '"' && quote !== "`") return undefined;
+    for (let end = position + 1; end < source.length; end++) {
+      const char = source[end];
+      if (char === quote) {
+        const literal = source.slice(position, end + 1);
+        position = end + 1;
+        return literal;
+      }
+      if (quote === '"' && char === "\n") return undefined;
+      if (quote === '"' && char === "\\" && source[++end] === "\n") return undefined;
+    }
+    return undefined;
+  };
+  const readSpec = (): boolean => {
+    let literal = takeString();
+    if (literal === undefined && take(IMPORT_NAME) !== undefined) literal = takeString();
+    const path = literal === undefined ? undefined : importPath(literal);
+    if (path !== undefined) imports.add(path);
+    return path !== undefined;
+  };
+  const readGroup = (): boolean => {
+    while (take(CLOSE_PAREN) === undefined) {
+      if (!readSpec()) return false;
+      take(SEMICOLON);
+    }
+    return true;
+  };
+
+  if (take(PACKAGE_KEYWORD) === undefined || take(IDENTIFIER) === undefined) return imports;
+  take(SEMICOLON);
+  while (take(IMPORT_KEYWORD) !== undefined) {
+    if (!(take(OPEN_PAREN) === undefined ? readSpec() : readGroup())) break;
+    take(SEMICOLON);
+  }
+  return imports;
 }

@@ -169,6 +169,12 @@ describe("scanGoFile blob", () => {
     expect(scanGoFile(source).blob).toBe(true);
   });
 
+  it("treats a string of 10 MiB as a blob", () => {
+    const source = `package p\nvar b = "${"A".repeat(10 * 1024 * 1024)}"\n`;
+
+    expect(scanGoFile(source).blob).toBe(true);
+  });
+
   it("treats a long raw string as a blob", () => {
     const source = `package p\nvar b = \`${"A".repeat(200)}\`\n`;
 
@@ -191,11 +197,103 @@ describe("scanGoFile blob", () => {
   });
 });
 
+describe("import path escapes", () => {
+  describe.each([
+    ["scanGoFile", (source: string) => [...scanGoFile(source).imports]],
+    ["scanGoImports", (source: string) => [...scanGoImports(source)]],
+  ])("%s", (_name, importsOf) => {
+    it.each([
+      [String.raw`"\x6fs/exec"`, "os/exec"],
+      [String.raw`"\157s/exec"`, "os/exec"],
+      [String.raw`"\u006fs/exec"`, "os/exec"],
+      [String.raw`"\U0000006fs/exec"`, "os/exec"],
+      [String.raw`"\xc3\xa9"`, "é"],
+      [String.raw`"\a\b\f\n\r\t\v\\\""`, '\x07\b\f\n\r\t\v\\"'],
+      [String.raw`"o\x73"`, "os"],
+    ])("reads %s as %j", (literal, expected) => {
+      expect(importsOf(`package p\nimport ${literal}\n`)).toEqual([expected]);
+    });
+
+    it.each([
+      [String.raw`"os\/exec"`, String.raw`os\/exec`],
+      [String.raw`"\xZZ"`, String.raw`\xZZ`],
+      [String.raw`"\400"`, String.raw`\400`],
+      [String.raw`"\0"`, String.raw`\0`],
+      [String.raw`"\uD800"`, String.raw`\uD800`],
+      [String.raw`"\U00110000"`, String.raw`\U00110000`],
+      [String.raw`"\'"`, String.raw`\'`],
+    ])("keeps the raw text of %s, which has an invalid escape", (literal, expected) => {
+      expect(importsOf(`package p\nimport ${literal}\n`)).toEqual([expected]);
+    });
+
+    it("keeps the escapes of a raw string as they are", () => {
+      expect(importsOf("package p\nimport `os\\x2fexec`\n")).toEqual([String.raw`os\x2fexec`]);
+    });
+  });
+});
+
 describe("scanGoImports", () => {
   it("reads the imports before the first declaration only", () => {
     const source = 'package p\nimport "net"\nfunc f() {}\nimport "os/exec"\n';
 
     expect([...scanGoImports(source)]).toEqual(["net"]);
+  });
+
+  it.each([
+    ["type", "type T struct{}"],
+    ["var", "var x = 1"],
+    ["const", "const x = 1"],
+  ])("stops at a %s declaration", (_keyword, declaration) => {
+    const source = `package p\nimport "net"\n${declaration}\nimport "os/exec"\n`;
+
+    expect([...scanGoImports(source)]).toEqual(["net"]);
+  });
+
+  it.each([
+    [
+      "a block comment above the package clause with a declaration keyword at a line start",
+      '/*\nLicensed under X.\nvar notice = 1\n*/\npackage p\nimport "os/exec"\n',
+    ],
+    [
+      "a block comment between the package clause and the imports",
+      'package p\n/*\nfunc x\n*/\nimport "os/exec"\n',
+    ],
+    ["line comments", '// header\npackage p // name\n// more\nimport "os/exec" // run\n'],
+    ["a byte order mark", '﻿package p\nimport "os/exec"\n'],
+    ["no space after the import keyword", 'package p\nimport"os/exec"\n'],
+    ["a comment after the import keyword", 'package p\nimport /* c */ "os/exec"\n'],
+  ])("reads the imports past %s", (_label, source) => {
+    expect([...scanGoImports(source)]).toContain("os/exec");
+  });
+
+  it("reads a group with comments, a dot name, an underscore name and an alias", () => {
+    const source = [
+      "package p",
+      "",
+      "import (",
+      "\t// the shell",
+      '\t"os/exec" // run',
+      '\t. "net"',
+      '\t_ "unsafe"',
+      '\tsys "syscall"',
+      "\t/* raw */ `plugin`",
+      ")",
+      "",
+    ].join("\n");
+
+    expect([...scanGoImports(source)]).toEqual(["os/exec", "net", "unsafe", "syscall", "plugin"]);
+  });
+
+  it("reads the imports of a file with semicolons between its tokens", () => {
+    const source = 'package p; import "net"; import ( "os/exec"; "syscall" ); import "plugin";';
+
+    expect([...scanGoImports(source)]).toEqual(["net", "os/exec", "syscall", "plugin"]);
+  });
+
+  it("reads single imports and groups in sequence", () => {
+    const source = 'package p\nimport "net"\nimport (\n\t"os/exec"\n)\nimport x "syscall"\n';
+
+    expect([...scanGoImports(source)]).toEqual(["net", "os/exec", "syscall"]);
   });
 
   it("reads every import of a file that has no declaration", () => {
@@ -204,7 +302,46 @@ describe("scanGoImports", () => {
     expect([...scanGoImports(source)]).toEqual(["net", "syscall"]);
   });
 
+  it.each([
+    ["10 MiB of white space", " ".repeat(10 * 1024 * 1024)],
+    ["a million line comments", "//\n".repeat(1_000_000)],
+    ["a million empty block comments", "/**/".repeat(1_000_000)],
+  ])("reads the imports after %s", (_label, header) => {
+    expect([...scanGoImports(`${header}package p\nimport "net"\n`)]).toEqual(["net"]);
+  });
+
+  it("reads an import string of 10 MiB", () => {
+    const path = "a".repeat(10 * 1024 * 1024);
+
+    expect([...scanGoImports(`package p\nimport "${path}"\n`)]).toEqual([path]);
+  });
+
   it("reads no import from a string literal in a function body", () => {
     expect([...scanGoImports('package p\nfunc f() { _ = "os/exec" }\n')]).toEqual([]);
+  });
+
+  it.each([
+    ["an import that is not a string", 'package p\nimport "net"\nimport 42\nimport "os/exec"\n'],
+    ["a group entry that is not a string", 'package p\nimport (\n"net"\n42\n"os/exec"\n)\n'],
+    ["a name without a path", 'package p\nimport (\n"net"\nx\n)\nimport "os/exec"\n'],
+    ["an unterminated group", 'package p\nimport (\n"net"\n'],
+    ["a string that breaks at a newline", 'package p\nimport "net"\nimport "a\nb"\n'],
+    [
+      "a string that continues after a backslash and a newline",
+      'package p\nimport "net"\nimport "a\\\nb"\n',
+    ],
+    ["an unterminated string", 'package p\nimport "net"\nimport "os/exec\n'],
+    ["an unterminated block comment", 'package p\nimport "net"\n/* import "os/exec"\n'],
+  ])("returns the paths read so far at %s", (_label, source) => {
+    expect([...scanGoImports(source)]).toEqual(["net"]);
+  });
+
+  it.each([
+    ["an empty file", ""],
+    ["a file without a package clause", 'import "os/exec"\n'],
+    ["an identifier that starts with import", 'package p\nimportx "os/exec"\n'],
+    ["a package clause without a name", 'package\nimport "os/exec"\n'],
+  ])("reads no import from %s", (_label, source) => {
+    expect([...scanGoImports(source)]).toEqual([]);
   });
 });

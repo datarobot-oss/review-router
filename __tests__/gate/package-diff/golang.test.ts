@@ -150,6 +150,109 @@ describe("scanGoFile init", () => {
   });
 });
 
+describe("scanGoFile varCalls", () => {
+  const execFile = (declarations: string) => `package p\nimport "os/exec"\n${declarations}`;
+
+  it.each([
+    ["a call through the import name", execFile('var c = exec.Command("touch", "x")\n')],
+    ["a call with one argument", execFile('var c = exec.LookPath("sh")\n')],
+    ["a call that a method call follows", execFile('var _ = exec.Command("sh").Run()\n')],
+    ["a call inside an argument list", execFile('var s = string(exec.Command("sh").Run())\n')],
+    ["a call in a var group", execFile('var (\n\ta = 1\n\tb = exec.Command("sh")\n)\n')],
+    ["a call in a later var", execFile('var a = 1\nvar b = exec.Command("sh")\n')],
+    ["a call through an alias", 'package p\nimport e "os/exec"\nvar c = e.Command("sh")\n'],
+    ["a function literal called in place", "package p\nvar x = func() int { return 1 }()\n"],
+    [
+      "a function literal called in place with arguments",
+      "package p\nvar x = func(a int) int { return a }(1)\n",
+    ],
+    [
+      "an unqualified call after a dot import",
+      'package p\nimport . "os/exec"\nvar c = Command("sh")\n',
+    ],
+    [
+      "an unqualified call that a method call follows",
+      'package p\nimport . "os/exec"\nvar _ = Command("sh").Run()\n',
+    ],
+    [
+      "os.StartProcess through an os alias",
+      'package p\nimport o "os"\nvar _, _ = o.StartProcess("sh", nil, nil)\n',
+    ],
+    [
+      "StartProcess after a dot import of os",
+      'package p\nimport . "os"\nvar _, _ = StartProcess("sh", nil, nil)\n',
+    ],
+    ["a call through syscall", 'package p\nimport "syscall"\nvar pid = syscall.Getpid()\n'],
+    [
+      "a call through the last element of a unix path",
+      'package p\nimport "golang.org/x/sys/unix"\nvar pid = unix.Getpid()\n',
+    ],
+    ["a call through plugin", 'package p\nimport "plugin"\nvar p, _ = plugin.Open("x.so")\n'],
+    ["a call through C", 'package p\nimport "C"\nvar n = C.f()\n'],
+  ])("finds %s", (_label, source) => {
+    expect(scanGoFile(source).varCalls).toBe(true);
+  });
+
+  it.each([
+    [
+      "a function literal that is not called",
+      execFile('var h = func() { exec.Command("x").Run() }\n'),
+    ],
+    [
+      "a function literal passed as an argument",
+      execFile('var h = register(func() { exec.Command("x").Run() })\n'),
+    ],
+    [
+      "a call that is not through a name of an import that runs commands",
+      execFile('var e = errors.New("e")\n'),
+    ],
+    [
+      "a call through a name that is not the import name",
+      'package p\nimport e "os/exec"\nvar c = exec.Command("sh")\n',
+    ],
+    ["a call through a blank import", 'package p\nimport _ "os/exec"\nvar c = _.Command("sh")\n'],
+    ["a selector that is not called", execFile("var c = exec.Command\n")],
+    ["a type from the import", execFile("var c exec.Cmd\n")],
+    ["a call through a field with the import name", execFile("var c = a.exec.Command()\n")],
+    ["a call in a function body", execFile('func f() { exec.Command("sh").Run() }\n')],
+    ["a var in a function body", execFile('func f() { var c = exec.Command("sh") }\n')],
+    ["a call in a string", execFile('var s = "exec.Command(x)"\n')],
+    ["a call in a comment", execFile("// var c = exec.Command(x)\n")],
+    ["a call in a const", execFile('const n = len("sh")\n')],
+    ["an os call other than StartProcess", 'package p\nimport "os"\nvar h = os.Getenv("A")\n'],
+    [
+      "an unqualified call after a dot import of os",
+      'package p\nimport . "os"\nvar h = Getenv("A")\n',
+    ],
+    [
+      "an unqualified call after a dot import of another package",
+      'package p\nimport . "fmt"\nvar s = Sprint(1)\n',
+    ],
+    ["an unqualified call without a dot import", "package p\nvar s = Sprint(1)\n"],
+    ["a file with no call in a var", execFile("var a = 1\nvar b = []int{1}\n")],
+  ])("finds no var call in %s", (_label, source) => {
+    expect(scanGoFile(source).varCalls).toBe(false);
+  });
+
+  it.each([
+    ["a var on its own line", 'var x = true\nvar _ = exec.Command("touch", "x").Run()\n'],
+    ["a var with a call after it", 'var x = true\nvar c = exec.Command("sh")\n'],
+    ["a for range statement", 'for range x\nvar _ = exec.Command("touch", "x").Run()\n'],
+    [
+      "a for range statement and a call with one argument",
+      'for range x\nvar c = exec.LookPath("sh")\n',
+    ],
+  ])("finds a var call that follows %s", (_label, declarations) => {
+    expect(scanGoFile(`package p\nimport "os/exec"\n${declarations}`).varCalls).toBe(true);
+  });
+
+  it("finds no var call after a parse error when the call is not through an import that runs commands", () => {
+    expect(
+      scanGoFile('package p\nimport "os/exec"\nvar x = true\nvar e = errors.New("e")\n').varCalls
+    ).toBe(false);
+  });
+});
+
 describe("scanGoFile linkname", () => {
   it.each([
     "package p\n//go:linkname f runtime.f\nfunc f()\n",

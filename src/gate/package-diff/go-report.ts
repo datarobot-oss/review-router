@@ -50,6 +50,15 @@ function renderDiff(diff: GoDiff): string[] {
         `${inFiles(diff.newInits)}.`
     );
   }
+  if (diff.newVarCalls.length > 0) {
+    const label = isNew
+      ? "Package-level `var` set by a call"
+      : "New package-level `var` set by a call";
+    lines.push(
+      `- ${label}, which runs on import, in a package that can run commands, ` +
+        `${inFiles(diff.newVarCalls)}.`
+    );
+  }
   if (diff.newLinkname.length > 0) {
     const label = isNew ? "`//go:linkname`" : "New `//go:linkname`";
     lines.push(`- ${label} ${inFiles(diff.newLinkname)}.`);

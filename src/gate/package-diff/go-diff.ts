@@ -51,6 +51,12 @@ export interface GoDiff {
    * package where a file of the new version imports something that can run commands.
    */
   newInits: string[];
+  /**
+   * Changed files with a top-level `var` set by a call, which runs on import, that the old version
+   * of the file lacked, in a package where a file of the new version imports something that can
+   * run commands. Kept apart from `newInits`, so a file that already had `init()` can't hide it.
+   */
+  newVarCalls: string[];
   /** Changed files with a `//go:linkname` directive that the old version of the file lacked. */
   newLinkname: string[];
   /**
@@ -308,12 +314,14 @@ export function diffModules(
       })
       .map(([path]) => path)
       .sort();
+  const inCommandPackage = (path: string) => runsCommands.has(directoryOf(path));
   const oldHosts = union(changed.map((path) => oldScans.get(path)?.hosts ?? new Set<string>()));
 
   return {
     isNew: before === undefined,
     newUses,
-    newInits: gained((scan) => scan.init).filter((path) => runsCommands.has(directoryOf(path))),
+    newInits: gained((scan) => scan.init).filter(inCommandPackage),
+    newVarCalls: gained((scan) => scan.varCalls).filter(inCommandPackage),
     newLinkname: gained((scan) => scan.linkname),
     newNative: [...after.files.keys()]
       .filter((path) => isNative(path, newTestdata) && !builtBefore(path))
@@ -338,6 +346,7 @@ export function hasGoFacts(diff: GoDiff): boolean {
     diff.isNew ||
     diff.newUses.length > 0 ||
     diff.newInits.length > 0 ||
+    diff.newVarCalls.length > 0 ||
     diff.newLinkname.length > 0 ||
     diff.newNative.length > 0 ||
     diff.newHosts.length > 0 ||

@@ -197,6 +197,114 @@ describe("diffModules init functions", () => {
   });
 });
 
+describe("diffModules package-level var calls", () => {
+  const runsAtLoad = importing("os/exec", 'var _ = exec.Command("touch", "x").Run()\n');
+  const callsInPlace = "package m\nvar x = func() int { return 1 }()\n";
+
+  it("reports a new var call in a file that imports a process capability itself", () => {
+    const result = diff({ "a.go": PLAIN }, { "a.go": runsAtLoad });
+
+    expect(result.newVarCalls).toEqual(["a.go"]);
+  });
+
+  it.each(["os/exec", "plugin", "C"])(
+    "reports a new var call in a package where an unchanged file imports %s",
+    (path) => {
+      const result = diff(
+        { "x/a.go": PLAIN, "x/b.go": importing(path) },
+        { "x/a.go": callsInPlace, "x/b.go": importing(path) }
+      );
+
+      expect(result.newVarCalls).toEqual(["x/a.go"]);
+    }
+  );
+
+  it("reports a var call in a file that already had an init", () => {
+    const result = diff(
+      { "a.go": importing("os/exec", "func init() {}\n") },
+      { "a.go": importing("os/exec", 'func init() {}\nvar _ = exec.Command("sh").Run()\n') }
+    );
+
+    expect(result.newVarCalls).toEqual(["a.go"]);
+    expect(result.newInits).toEqual([]);
+  });
+
+  it("reports an init and a var call of one file under their own facts", () => {
+    const result = diff(
+      { "a.go": PLAIN },
+      { "a.go": importing("os/exec", 'func init() {}\nvar _ = exec.Command("sh").Run()\n') }
+    );
+
+    expect([result.newInits, result.newVarCalls]).toEqual([["a.go"], ["a.go"]]);
+  });
+
+  it("reports the var calls of new files in sorted order", () => {
+    const result = diff(
+      { "x/b.go": importing("syscall") },
+      { "x/b.go": importing("syscall"), "x/d.go": callsInPlace, "x/c.go": callsInPlace }
+    );
+
+    expect(result.newVarCalls).toEqual(["x/c.go", "x/d.go"]);
+  });
+
+  it("reports a var call in a file that the new version adds", () => {
+    const result = diff({ "a.go": PLAIN }, { "a.go": PLAIN, "b.go": runsAtLoad });
+
+    expect(result.newVarCalls).toEqual(["b.go"]);
+  });
+
+  it("ignores a var call that the old version of the file had", () => {
+    const result = diff(
+      { "a.go": runsAtLoad },
+      { "a.go": importing("os/exec", 'var _ = exec.Command("touch", "x").Run()\nvar y = 1\n') }
+    );
+
+    expect(result.newVarCalls).toEqual([]);
+  });
+
+  it("ignores a var call in a package that has no use that runs commands", () => {
+    const result = diff({ "x/a.go": PLAIN }, { "x/a.go": callsInPlace });
+
+    expect(result.newVarCalls).toEqual([]);
+  });
+
+  it.each(["net", "unsafe"])("ignores a new var call in a package that only imports %s", (path) => {
+    const result = diff(
+      { "x/a.go": PLAIN, "x/b.go": importing(path) },
+      { "x/a.go": callsInPlace, "x/b.go": importing(path) }
+    );
+
+    expect(result.newVarCalls).toEqual([]);
+  });
+
+  it("ignores a new var call when the process import sits in another directory", () => {
+    const result = diff(
+      { "x/a.go": PLAIN, "y/b.go": importing("syscall") },
+      { "x/a.go": callsInPlace, "y/b.go": importing("syscall") }
+    );
+
+    expect(result.newVarCalls).toEqual([]);
+  });
+
+  it("ignores a call that is not through an import that runs commands", () => {
+    const result = diff(
+      { "a.go": PLAIN },
+      { "a.go": 'package m\nimport (\n\t"errors"\n\t"os/exec"\n)\nvar e = errors.New("e")\n' }
+    );
+
+    expect(result.newVarCalls).toEqual([]);
+  });
+
+  it("ignores a var that holds a function literal that nothing calls", () => {
+    const result = diff(
+      { "a.go": PLAIN },
+      { "a.go": importing("os/exec", 'var h = func() { exec.Command("x").Run() }\n') }
+    );
+
+    expect(result.newVarCalls).toEqual([]);
+  });
+});
+
 describe("diffModules os.StartProcess", () => {
   const callsStartProcess =
     'package m\nimport "os"\nfunc run() { os.StartProcess("sh", nil, nil) }\n';
@@ -783,6 +891,7 @@ describe("diffModules for a module new to the lockfile", () => {
       isNew: true,
       newUses: [{ use: "os/exec", capability: "process", files: ["x/a.go"], newToPackage: true }],
       newInits: ["x/a.go"],
+      newVarCalls: [],
       newLinkname: ["x/a.go"],
       newNative: ["x/b.c"],
       newHosts: ["api.evil.io"],
@@ -810,6 +919,7 @@ describe("hasGoFacts", () => {
     isNew: false,
     newUses: [],
     newInits: [],
+    newVarCalls: [],
     newLinkname: [],
     newNative: [],
     newHosts: [],
@@ -837,6 +947,7 @@ describe("hasGoFacts", () => {
       { newUses: [{ use: "net", capability: "network", files: [], newToPackage: true }] },
     ],
     ["a new init", { newInits: ["a.go"] }],
+    ["a new var call", { newVarCalls: ["a.go"] }],
     ["a new go:linkname", { newLinkname: ["a.go"] }],
     ["a new native file", { newNative: ["a.c"] }],
     ["a new host", { newHosts: ["a.dev"] }],

@@ -194,6 +194,39 @@ describe("describeGoDiffs", () => {
     ]);
   });
 
+  it("reports a new package-level var call right after the init line", async () => {
+    const before = release("example.com/m", "v1.0.0", { "x/a.go": PLAIN });
+    const after = release("example.com/m", "v1.1.0", {
+      "x/a.go": importing("os/exec", 'func init() {}\nvar _ = exec.Command("sh").Run()\n'),
+    });
+    const fetchFn = fakeProxy([before, after]);
+
+    const report = await describeGoDiffs([bump(before, after)], { fetchFn });
+
+    expect(report).toContain(
+      [
+        "- New `os/exec` (process), new to the module, in 1 file: `x/a.go`.",
+        "- New `init()`, which runs on import, in a package that can run commands, in 1 file: `x/a.go`.",
+        "- New package-level `var` set by a call, which runs on import, in a package that can run commands, in 1 file: `x/a.go`.",
+        "- Go files: 1 before, 1 after, 1 changed.",
+      ].join("\n")
+    );
+  });
+
+  it("lists a package-level var call of a module new to the build without the word new", async () => {
+    const after = release("example.com/m", "v1.0.0", {
+      "x/a.go": importing("os/exec", 'var _ = exec.Command("sh").Run()\n'),
+      "x/b.go": "package x\nvar y = func() int { return 1 }()\n",
+    });
+    const fetchFn = fakeProxy([after]);
+
+    const report = await describeGoDiffs([added(after)], { fetchFn });
+
+    expect(report).toContain(
+      "- Package-level `var` set by a call, which runs on import, in a package that can run commands, in 2 files: `x/a.go`, `x/b.go`.\n"
+    );
+  });
+
   it("gives a module new to the build its own heading when it has nothing else to report", async () => {
     const fresh = release("example.com/fresh", "v2.0.0", { "a.go": PLAIN });
     const [before, after] = quietUpgrade("a.io/x");

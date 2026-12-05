@@ -7,6 +7,9 @@ import { Capability } from "./python";
 // command without any other import.
 const START_PROCESS = "os.StartProcess";
 const START_PROCESS_IDENTIFIER = /\bStartProcess\b/;
+const START_PROCESS_NAME = "StartProcess";
+const DOT_IMPORT = ".";
+const BLANK_IMPORT = "_";
 const IMPORT_CAPABILITIES = new Map<string, Capability>([
   ["os/exec", "process"],
   ["syscall", "process"],
@@ -82,6 +85,12 @@ export interface GoFileScan {
   imports: Set<string>;
   /** True when the file declares a top-level function named `init`. */
   init: boolean;
+  /**
+   * True when a top-level `var` is set by a call that runs when the package loads: a call through
+   * the name of an import that runs commands, `os.StartProcess`, a function literal called in
+   * place, or an unqualified call in a file that dot-imports such a package.
+   */
+  varCalls: boolean;
   /** True when the file has a `//go:linkname` directive. */
   linkname: boolean;
   /**
@@ -150,22 +159,109 @@ function specPath(spec: SyntaxNode, source: string): string | undefined {
   return literal ? importPath(source.slice(literal.from, literal.to)) : undefined;
 }
 
+/** An import of a file with the name that the file gives the package. */
+interface ImportName {
+  path: string;
+  /** The alias, `.` for a dot import, else the last element of the path. */
+  name: string;
+}
+
+/** The name that an `ImportSpec` gives the package it imports. */
+function importName(spec: SyntaxNode, path: string, source: string): string {
+  const alias = spec.getChild("DefName");
+  if (alias) return source.slice(alias.from, alias.to);
+  const literal = spec.getChild("String");
+  if (literal && source.slice(spec.from, literal.from).trim() === DOT_IMPORT) return DOT_IMPORT;
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/**
+ * Returns a test for the callee of a call, true when the call runs a command or code in place:
+ * a name from an import in RUNS_COMMANDS, `StartProcess` from `os`, a function literal, or an
+ * unqualified name when a dot import brings in the names of such a package.
+ */
+function runsCommandsWhenCalled(
+  imports: ImportName[],
+  source: string
+): (callee: SyntaxNode | null) => boolean {
+  const packages = new Set<string>();
+  const osNames = new Set<string>();
+  let dotPackage = false;
+  let dotOs = false;
+  for (const { path, name } of imports) {
+    if (name === BLANK_IMPORT) continue;
+    if (path === "os") {
+      if (name === DOT_IMPORT) dotOs = true;
+      else osNames.add(name);
+    } else if (RUNS_COMMANDS.has(path)) {
+      if (name === DOT_IMPORT) dotPackage = true;
+      else packages.add(name);
+    }
+  }
+  const text = (node: SyntaxNode) => source.slice(node.from, node.to);
+
+  return (callee) => {
+    if (!callee) return false;
+    if (callee.name === "FunctionLiteral") return true;
+    if (callee.name === "VariableName") {
+      return dotPackage || (dotOs && text(callee) === START_PROCESS_NAME);
+    }
+    // After a parse error, `pkg.Name(x)` can come back as a conversion to the type `pkg.Name`.
+    const member = callee.getChild(callee.name === "QualifiedType" ? "TypeName" : "FieldName");
+    const qualifier = callee.firstChild;
+    if (!member || qualifier?.name !== "VariableName") return false;
+    const name = text(qualifier);
+    return packages.has(name) || (osNames.has(name) && text(member) === START_PROCESS_NAME);
+  };
+}
+
+/**
+ * True when a call under `declaration` has a callee that `runsCommands` accepts. Skips the body of
+ * a function literal that no call uses as its callee, since it runs nothing at load.
+ */
+function callsAtLoad(
+  declaration: SyntaxNode,
+  runsCommands: (callee: SyntaxNode | null) => boolean
+): boolean {
+  const cursor = declaration.cursor();
+  let depth = 0;
+  for (;;) {
+    const { name } = cursor;
+    if ((name === "CallExpr" || name === "Conversion") && runsCommands(cursor.node.firstChild)) {
+      return true;
+    }
+    if (name !== "FunctionLiteral" && cursor.firstChild()) {
+      depth++;
+      continue;
+    }
+    for (;;) {
+      if (depth === 0) return false;
+      if (cursor.nextSibling()) break;
+      cursor.parent();
+      depth--;
+    }
+  }
+}
+
 /**
  * Scans one Go source file without building or running it: its imports, whether it declares a
- * top-level `init()`, whether it has a `//go:linkname` directive, the hosts of URLs in its string
- * literals, and whether a string literal holds a long base64 run. A syntax error never becomes a
- * fact. The scan reports what it still finds around the error. The imports are those of
- * `scanGoImports` plus any the parser finds.
+ * top-level `init()`, whether a top-level `var` is set by a call, whether it has a `//go:linkname`
+ * directive, the hosts of URLs in its string literals, and whether a string literal holds a long
+ * base64 run. A syntax error never becomes a fact. The scan reports what it still finds around the
+ * error. The imports are those of `scanGoImports` plus any the parser finds.
  */
 export function scanGoFile(source: string): GoFileScan {
   const scan: GoFileScan = {
     imports: new Set(),
     init: false,
+    varCalls: false,
     linkname: false,
     hosts: new Set(),
     blob: false,
   };
   let hasError = false;
+  const importNames: ImportName[] = [];
+  const varDeclarations: SyntaxNode[] = [];
 
   parser.parse(source).iterate({
     enter: (ref) => {
@@ -173,7 +269,12 @@ export function scanGoFile(source: string): GoFileScan {
         hasError = true;
       } else if (ref.name === "ImportSpec") {
         const path = specPath(ref.node, source);
-        if (path !== undefined) scan.imports.add(path);
+        if (path !== undefined) {
+          scan.imports.add(path);
+          importNames.push({ path, name: importName(ref.node, path, source) });
+        }
+      } else if (ref.name === "VarDecl") {
+        if (ref.node.parent?.name === "SourceFile") varDeclarations.push(ref.node);
       } else if (ref.name === "FunctionDecl") {
         const name = ref.node.getChild("DefName");
         if (ref.node.parent?.name === "SourceFile" && name) {
@@ -190,6 +291,8 @@ export function scanGoFile(source: string): GoFileScan {
     },
   });
   if (hasError && INIT_DECLARATION.test(source)) scan.init = true;
+  const runsCommands = runsCommandsWhenCalled(importNames, source);
+  scan.varCalls = varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands));
   for (const path of scanGoImports(source)) scan.imports.add(path);
   return scan;
 }

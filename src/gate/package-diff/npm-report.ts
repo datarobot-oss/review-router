@@ -1,4 +1,4 @@
-import { byteSize, code, count, listed, plain, plural, sentence, startClock } from "./format";
+import { byteSize, code, count, listed, plural, startClock } from "./format";
 import { LockChange } from "./lockfile";
 import { diffNpm, hasFacts, NpmDiff, snapshotNpm } from "./npm-diff";
 import { fetchManifest, fetchTarball, isPackageVersion } from "./npm-registry";
@@ -160,7 +160,7 @@ export async function describeNpmDiffs(
       body = renderDiff(diff);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      body = [`Not checked: ${sentence(plain(reason))}`];
+      body = [`Not checked: ${code(reason)}.`];
     }
     if (change.previousElsewhere) body.unshift(MOVED_REGISTRY_LINE);
     sections.push([heading, "", ...body].join("\n"));

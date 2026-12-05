@@ -15,6 +15,9 @@ interface Release {
   manifest?: Omit<Partial<NpmManifest>, "dist"> & { dist?: Partial<NpmManifest["dist"]> };
 }
 
+const CRAFTED_REASON = "see [x](https://evil.example) <img src=x> &#64;user \u202e done";
+const CRAFTED_LINE = "Not checked: `see [x](https://evil.example) <img src=x> &#64;user   done`.";
+
 const INTRO =
   "Report only: the diff does not change the decision. The gate compares the tarballs published on the npm registry and runs no package code.";
 
@@ -339,7 +342,7 @@ describe("describeNpmDiffs", () => {
         "### `@corp/x` 1.0.0 → 1.1.0",
         "",
         "- Moved to the public npm registry from another registry, so the previous version is not compared.",
-        "Not checked: The npm registry has no version @corp/x 1.1.0 (HTTP 404).",
+        "Not checked: `The npm registry has no version @corp/x 1.1.0 (HTTP 404).`.",
       ].join("\n")
     );
   });
@@ -372,7 +375,7 @@ describe("describeNpmDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `private-pkg` 1.0.0 → 1.1.0\n\nNot checked: The npm registry has no version private-pkg 1.0.0 (HTTP 404)."
+      "### `private-pkg` 1.0.0 → 1.1.0\n\nNot checked: `The npm registry has no version private-pkg 1.0.0 (HTTP 404).`."
     );
     expect(report).toContain("### `good` 1.0.0 → 1.1.0\n\n- New `eval` (dynamic code)");
   });
@@ -386,7 +389,7 @@ describe("describeNpmDiffs", () => {
     const report = await describeNpmDiffs([bump("pkg", "1.0.0", "1.1.0")], { fetchFn });
 
     expect(report).toContain(
-      "Not checked: pkg 1.1.0 does not match the integrity hash the npm registry lists."
+      "Not checked: `pkg 1.1.0 does not match the integrity hash the npm registry lists.`."
     );
   });
 
@@ -398,9 +401,19 @@ describe("describeNpmDiffs", () => {
     });
 
     expect(report).toContain(
-      "### `../x' - No new use.` 1.0.0 → 1.1.0\n\nNot checked: The package name is not valid on the npm registry."
+      "### `../x' - No new use.` 1.0.0 → 1.1.0\n\nNot checked: `The package name is not valid on the npm registry.`."
     );
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("renders a reason that holds markdown, HTML, an entity and an override in one code span", async () => {
+    const fetchFn = jest.fn(async (_url: string, _init: FetchInit) => {
+      throw new Error(CRAFTED_REASON);
+    });
+
+    const report = await describeNpmDiffs([added("pkg", "1.0.0")], { fetchFn });
+
+    expect(report).toContain(`### \`pkg\` 1.0.0, new\n\n${CRAFTED_LINE}`);
   });
 
   it("keeps a crafted version on one line of the heading and the reason", async () => {
@@ -412,7 +425,7 @@ describe("describeNpmDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `pkg` 1.0.0 → `1.1' - Fine.`\n\nNot checked: The version is not a valid npm version."
+      "### `pkg` 1.0.0 → `1.1' - Fine.`\n\nNot checked: `The version is not a valid npm version.`."
     );
     expect(report).toContain("### `fresh` `2' - Fine.`, new\n\nNot checked:");
   });
@@ -427,13 +440,13 @@ describe("describeNpmDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `pkg` 1.0.0 → `1.0.0 [x](https://evil.example)`\n\nNot checked: The version is not a valid npm version."
+      "### `pkg` 1.0.0 → `1.0.0 [x](https://evil.example)`\n\nNot checked: `The version is not a valid npm version.`."
     );
     expect(report).toContain(
-      "### `old` `1.0.0 [x](https://evil.example)` → 1.0.0\n\nNot checked: The version is not a valid npm version."
+      "### `old` `1.0.0 [x](https://evil.example)` → 1.0.0\n\nNot checked: `The version is not a valid npm version.`."
     );
     expect(report).toContain(
-      "### `fresh` `1.0.0 [x](https://evil.example)`, new\n\nNot checked: The version is not a valid npm version."
+      "### `fresh` `1.0.0 [x](https://evil.example)`, new\n\nNot checked: `The version is not a valid npm version.`."
     );
     expect(report).not.toMatch(/Not checked:.*\]\(/);
   });
@@ -544,7 +557,7 @@ describe("describeNpmDiffs", () => {
     const report = await describeNpmDiffs([bump("a", "1.0.0", "1.1.0")], slow);
 
     expect(report).toContain(
-      "### `a` 1.0.0 → 1.1.0\n\nNot checked: the time limit for package diffs in this run ran out."
+      "### `a` 1.0.0 → 1.1.0\n\nNot checked: `the time limit for package diffs in this run ran out`."
     );
   });
 
@@ -562,7 +575,7 @@ describe("describeNpmDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `b` 1.0.0 → 1.1.0\n\nNot checked: the time limit for package diffs in this run ran out."
+      "### `b` 1.0.0 → 1.1.0\n\nNot checked: `the time limit for package diffs in this run ran out`."
     );
     expect(slow.fetchFn).toHaveBeenCalledTimes(4);
   });
@@ -594,7 +607,7 @@ describe("describeNpmDiffs", () => {
     const report = await describeNpmDiffs([bump("b", "1.0.0", "1.1.0")], { fetchFn, now });
 
     expect(report).toContain(
-      "### `b` 1.0.0 → 1.1.0\n\nNot checked: the time limit for package diffs in this run ran out."
+      "### `b` 1.0.0 → 1.1.0\n\nNot checked: `the time limit for package diffs in this run ran out`."
     );
     expect(fetchFn).not.toHaveBeenCalled();
   });

@@ -4,10 +4,12 @@ const TIME_LIMIT_MS = 300_000;
 const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
 const KIB = 1024;
 const MIB = 1024 * KIB;
-// Names and paths come from package authors. Keeping them on one line inside a code span stops
-// them from adding lines to the report, such as a forged "No new ... use".
-// eslint-disable-next-line no-control-regex -- matching control characters is the purpose.
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
+const MAX_TEXT_CODE_POINTS = 300;
+// Names, paths and error reasons come from package authors. Keeping them on one line inside a code
+// span stops them from adding lines or markup to the report, such as a forged "No new ... use". The
+// pattern matches C0 and C1 controls, bidirectional controls, zero-width characters, the byte order
+// mark and the line and paragraph separators.
+const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 // One deadline for all calls in the process, so the package diffs of a sweep share one time
 // budget.
@@ -47,9 +49,23 @@ export function plural(value: number, one: string, many: string): string {
   return `${count(value)} ${value === 1 ? one : many}`;
 }
 
-/** Text from a package, safe for a line of markdown: no control characters or backticks. */
+/**
+ * Text from a package for a code span on one line: control, bidirectional and zero-width
+ * characters become spaces, backticks become quotes, and text over 300 code points is cut to 300
+ * and ends with an ellipsis. Leaves other markdown as it is, so the caller puts the result in a
+ * code span.
+ */
 export function plain(text: string): string {
-  return text.replace(CONTROL_CHARACTERS, " ").replace(/`/g, "'");
+  const oneLine = text.replace(INVISIBLE_CHARACTERS, " ").replace(/`/g, "'");
+  if (oneLine.length <= MAX_TEXT_CODE_POINTS) return oneLine;
+  let end = 0;
+  let points = 0;
+  for (const point of oneLine) {
+    if (points === MAX_TEXT_CODE_POINTS) return `${oneLine.slice(0, end)}…`;
+    end += point.length;
+    points++;
+  }
+  return oneLine;
 }
 
 /** Text from a package as a code span on one line. */
@@ -61,9 +77,4 @@ export function code(text: string): string {
 export function listed(items: string[], limit: number): string {
   const shown = items.slice(0, limit).map(code).join(", ");
   return items.length > limit ? `${shown} and ${count(items.length - limit)} more` : shown;
-}
-
-/** The text with a full stop, unless it ends with sentence punctuation. */
-export function sentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`;
 }

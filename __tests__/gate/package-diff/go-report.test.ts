@@ -27,7 +27,9 @@ const BLOB = "A".repeat(200);
 const CRASH = "// crash";
 const PLAIN = "package m\n";
 const MIB = 1024 * 1024;
-const TIME_LIMIT_LINE = "Not checked: the time limit for package diffs in this run ran out.";
+const CRAFTED_REASON = "see [x](https://evil.example) <img src=x> &#64;user \u202e done";
+const CRAFTED_LINE = "Not checked: `see [x](https://evil.example) <img src=x> &#64;user   done`.";
+const TIME_LIMIT_LINE = "Not checked: `the time limit for package diffs in this run ran out`.";
 
 const importing = (path: string, body = "") => `package m\nimport "${path}"\n${body}`;
 const release = (path: string, version: string, files: Record<string, string>): Module => ({
@@ -393,7 +395,7 @@ describe("describeGoDiffs", () => {
       const report = await describeGoDiffs([{ ...bump(before, after), ...wrong }], { fetchFn });
 
       expect(report).toContain(
-        "### `example.com/m` v1.0.0 → v1.1.0\n\nNot checked: The zip on proxy.golang.org doesn't match its go.sum hash."
+        "### `example.com/m` v1.0.0 → v1.1.0\n\nNot checked: `The zip on proxy.golang.org doesn't match its go.sum hash.`."
       );
     }
   );
@@ -408,7 +410,7 @@ describe("describeGoDiffs", () => {
     });
 
     expect(report).toContain(
-      "### `gone.io/m` v1.0.0, new\n\nNot checked: The Go module proxy has no version gone.io/m v1.0.0 (HTTP 404)."
+      "### `gone.io/m` v1.0.0, new\n\nNot checked: `The Go module proxy has no version gone.io/m v1.0.0 (HTTP 404).`."
     );
     expect(report).toContain("### `good.io/m` v1.0.0 → v1.1.0\n\n- New `net` (network)");
   });
@@ -511,7 +513,7 @@ describe("describeGoDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `../x' - No new use.` v1.0.0 → v1.1.0\n\nNot checked: The module path is not valid on the Go module proxy."
+      "### `../x' - No new use.` v1.0.0 → v1.1.0\n\nNot checked: `The module path is not valid on the Go module proxy.`."
     );
     expect(fetchFn).not.toHaveBeenCalled();
   });
@@ -530,7 +532,7 @@ describe("describeGoDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `a.io/pkg` v1.0.0 → `v1.0.0 [x](https://evil.example)`\n\nNot checked: The version is not a valid Go module version."
+      "### `a.io/pkg` v1.0.0 → `v1.0.0 [x](https://evil.example)`\n\nNot checked: `The version is not a valid Go module version.`."
     );
     expect(report).toContain(
       "### `a.io/old` `v1.0.0 [x](https://evil.example)` → v1.0.0\n\nNot checked:"
@@ -553,6 +555,26 @@ describe("describeGoDiffs", () => {
     expect(report).toContain("- Uses `net` (network) in 1 file: `x' .go`.");
   });
 
+  it("renders a reason that holds markdown, HTML, an entity and an override in one code span", async () => {
+    const fetchFn = jest.fn(async (_url: string, _init: FetchInit) => {
+      throw new Error(CRAFTED_REASON);
+    });
+
+    const report = await describeGoDiffs([change()], { fetchFn });
+
+    expect(report).toContain(`### \`example.com/m\` v1.0.0, new\n\n${CRAFTED_LINE}`);
+  });
+
+  it("cuts a reason of 1,000 characters to 300 and ends it with an ellipsis", async () => {
+    const fetchFn = jest.fn(async (_url: string, _init: FetchInit) => {
+      throw new Error("x".repeat(1000));
+    });
+
+    const report = await describeGoDiffs([change()], { fetchFn });
+
+    expect(report).toContain(`\n\nNot checked: \`${"x".repeat(300)}…\`.`);
+  });
+
   it("keeps a crafted entry name in a zip error on one line", async () => {
     const after = release("example.com/m", "v1.0.0", { "x`\n- No new use.": "data" });
     const fetchFn = fakeProxy([after]);
@@ -560,7 +582,7 @@ describe("describeGoDiffs", () => {
     const report = await describeGoDiffs([change()], { fetchFn });
 
     expect(report).toContain(
-      "### `example.com/m` v1.0.0, new\n\nNot checked: example.com/m@v1.0.0/x' - No new use. has a newline in its name."
+      "### `example.com/m` v1.0.0, new\n\nNot checked: `example.com/m@v1.0.0/x' - No new use. has a newline in its name.`."
     );
     expect(report).not.toMatch(/^- No new use/m);
   });

@@ -371,7 +371,7 @@ describe("runGate", () => {
     });
   });
 
-  it("posts a pull request that waits for its versions to age as pending", async () => {
+  const waitForAge = () => {
     const youngBump: GateFacts = {
       author: "dependabot[bot]",
       authorType: "Bot",
@@ -406,12 +406,34 @@ describe("runGate", () => {
     jest.mocked(loadEnrollment).mockResolvedValue({
       policy: parsePolicy("dependabot:\n  allowed_paths: [requirements.txt]"),
     });
+  };
+
+  it("posts a pull request that waits for its versions to age as pending", async () => {
+    waitForAge();
 
     await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
 
     expect(jest.mocked(postGateCheck).mock.calls[0][4]).toEqual(
       expect.objectContaining({ reason: "cooling-down", pending: true })
     );
+  });
+
+  it("fails a queue entry whose versions wait to age at once, not as pending", async () => {
+    waitForAge();
+    const event = {
+      eventName: "merge_group",
+      action: "checks_requested",
+      payload: {
+        repository,
+        merge_group: { head_sha: "q1", head_ref: "refs/heads/gh-readonly-queue/main/pr-7-abc" },
+      },
+    };
+
+    await runGate(fakeOctokit() as unknown as Octokit, event, REF);
+
+    const decision = jest.mocked(postGateCheck).mock.calls[0][4];
+    expect(decision).toEqual(expect.objectContaining({ reason: "cooling-down" }));
+    expect(decision).not.toHaveProperty("pending");
   });
 
   it("skips a pull request for another base branch", async () => {

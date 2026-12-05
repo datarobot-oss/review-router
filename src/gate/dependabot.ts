@@ -230,9 +230,11 @@ interface DependencyResult {
   waitUntil?: number;
 }
 
-/** A duration as whole hours under 2 days, else as whole days. */
+/** A duration as whole hours under 2 days, else as whole days, and under an hour as such. */
 function elapsed(ms: number): string {
   const hours = Math.floor(ms / HOUR_MS);
+  // A clock behind the registry's makes the age negative.
+  if (hours < 1) return "less than an hour";
   if (hours < 48) return hours === 1 ? "1 hour" : `${hours} hours`;
   return `${Math.floor(ms / DAY_MS)} days`;
 }

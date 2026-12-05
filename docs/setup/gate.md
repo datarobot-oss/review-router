@@ -125,7 +125,7 @@ dependabot:
       unknown_release_age: pass
 ```
 
-The gate looks up at most 50 dependencies per pull request, in batches of 10, and only when a setting needs the facts. A dependency past that limit has an unknown publish time. It sends a Go module only when the Go diff counts it as public. A failed lookup counts as an unknown fact: an unknown publish time follows `unknown_release_age`, and unknown provenance passes. After 3 failed requests in a row to `api.deps.dev` or `registry.npmjs.org`, the gate stops asking that host for the rest of the run, and it never follows a redirect.
+The gate looks up at most 50 dependencies per pull request, in batches of 10, and only when a setting needs the facts. A dependency past that limit has an unknown publish time. It sends a Go module only when the Go diff counts it as public. A failed lookup counts as an unknown fact: an unknown publish time follows `unknown_release_age`, and unknown provenance passes. After 3 failed requests in a row to `api.deps.dev` or `registry.npmjs.org`, the gate stops asking that host for the rest of the run. A package or version the host doesn't know isn't a failed request. The gate never follows a redirect.
 
 ### Known advisories
 

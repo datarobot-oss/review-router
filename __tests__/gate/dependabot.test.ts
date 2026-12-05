@@ -419,6 +419,15 @@ describe("evaluateDependencies with release facts", () => {
     expect(at({ released: young(72) }).ok).toBe(true);
   });
 
+  it("says less than an hour for a version published moments ago or stamped after now", () => {
+    expect(failed(at({ released: young(0.5) }))).toBe(
+      "`pypdf`: 6.0.1 was published less than an hour ago, under the 3-day minimum."
+    );
+    expect(failed(at({ released: young(-0.5) }))).toBe(
+      "`pypdf`: 6.0.1 was published less than an hour ago, under the 3-day minimum."
+    );
+  });
+
   it("counts the age in days from 2 days on", () => {
     expect(failed(at({ released: young(50) }, "  defaults:\n    min_release_age: 7"))).toBe(
       "`pypdf`: 6.0.1 was published 2 days ago, under the 7-day minimum."

@@ -1,12 +1,16 @@
 import * as core from "@actions/core";
 import { bareName, canonicalVersion } from "./advisories";
 import { DependencyFacts, VersionRelease } from "./dependabot";
-import { fetchManifest } from "./package-diff/npm-registry";
+import { isPackageName, isPackageVersion } from "./package-diff/npm-registry";
 import { FetchFn } from "./package-diff/pypi";
 
 const DEPS_DEV_URL = "https://api.deps.dev/v3/systems";
 const DEPS_DEV = "deps.dev";
 const NPM_REGISTRY = "the npm registry";
+const NPM_REGISTRY_URL = "https://registry.npmjs.org";
+// What the gate accepts from a registry before it goes into a check summary.
+const SOURCE_REPOSITORY = /^[a-z0-9.-]+(\/[a-z0-9._-]+)+$/;
+const NPM_USER = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$/;
 const TIMEOUT_MS = 10_000;
 const MAX_LOOKUPS = 50;
 const BATCH_SIZE = 10;
@@ -78,11 +82,13 @@ function readVersion(body: unknown): VersionRelease {
     .filter((claim) => (claim as { verified?: unknown } | null)?.verified === true);
   const repository = claims
     .map((claim) => (claim as { sourceRepository?: unknown }).sourceRepository)
-    .find((value): value is string => typeof value === "string" && value !== "");
+    .filter((value): value is string => typeof value === "string")
+    .map(repositoryKey)
+    .find((key) => SOURCE_REPOSITORY.test(key));
   return {
     ...(Number.isFinite(published) ? { publishedAt: published } : {}),
     provenance: claims.length > 0,
-    ...(repository ? { sourceRepository: repositoryKey(repository) } : {}),
+    ...(repository ? { sourceRepository: repository } : {}),
   };
 }
 
@@ -92,9 +98,10 @@ async function depsDevVersion(
   fetchFn: FetchFn
 ): Promise<VersionRelease | undefined> {
   const system = SYSTEMS.get(dep.ecosystem) as string;
-  const name = encodeURIComponent(bareName(dep));
-  const key = encodeURIComponent(canonicalVersion(dep.ecosystem, version) as string);
   return ask(DEPS_DEV, `${dep.name} ${version}`, async () => {
+    // Inside `ask`: a name with a lone surrogate makes the encoding throw.
+    const name = encodeURIComponent(bareName(dep));
+    const key = encodeURIComponent(canonicalVersion(dep.ecosystem, version) as string);
     const response = await fetchFn(`${DEPS_DEV_URL}/${system}/packages/${name}/versions/${key}`, {
       signal: AbortSignal.timeout(TIMEOUT_MS),
       // The answer must come from deps.dev and nowhere else.
@@ -106,15 +113,37 @@ async function depsDevVersion(
   });
 }
 
+/**
+ * The npm user that published a version, from its registry manifest. Undefined, without a request,
+ * for a name or version npm doesn't allow, and for a version the registry doesn't know, a user
+ * name that isn't one, or a failure.
+ */
 async function npmPublisher(
   name: string,
   version: string,
   fetchFn: FetchFn
 ): Promise<string | undefined> {
-  const manifest = await ask(NPM_REGISTRY, `${name} ${version}`, () =>
-    fetchManifest(name, version, fetchFn)
-  );
-  return manifest?._npmUser?.name;
+  if (!isPackageName(name) || !isPackageVersion(version)) return undefined;
+  return ask(NPM_REGISTRY, `${name} ${version}`, async () => {
+    const url = `${NPM_REGISTRY_URL}/${name.replaceAll("/", "%2F")}/${encodeURIComponent(version)}`;
+    const response = await fetchFn(url, {
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: "error",
+    });
+    // A package from another registry isn't on npm. That says nothing about the host.
+    if (response.status === 404) return undefined;
+    if (!response.ok) throw new Error(`The npm registry answered with HTTP ${response.status}.`);
+    const body = (await response.json()) as {
+      name?: unknown;
+      version?: unknown;
+      _npmUser?: unknown;
+    };
+    if (body?.name !== name || body?.version !== version) {
+      throw new Error("The npm registry returned another package.");
+    }
+    const user = (body._npmUser as { name?: unknown } | null | undefined)?.name;
+    return typeof user === "string" && NPM_USER.test(user) ? user : undefined;
+  });
 }
 
 async function versionFacts(

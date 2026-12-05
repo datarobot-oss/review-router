@@ -213,6 +213,106 @@ describe("addReleaseFacts", () => {
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
 
+  it("doesn't count an npm version the registry doesn't know as a failed request", async () => {
+    const npmDeps = Array.from({ length: 4 }, (_, i) =>
+      dep({ name: `corp-${i}`, ecosystem: "npm_and_yarn", version: "1.0.1", previous: undefined })
+    );
+    const fetchFn = fake({
+      [`${DEPS_DEV}/npm/packages/left-pad/versions/1.3.1`]: { publishedAt: "2026-12-01T00:00:00Z" },
+      "https://registry.npmjs.org/left-pad/1.3.1": {
+        name: "left-pad",
+        version: "1.3.1",
+        _npmUser: { name: "alice" },
+        dist: { tarball: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.1.tgz" },
+      },
+    });
+
+    await addReleaseFacts(npmDeps, { fetchFn });
+    const [result] = await addReleaseFacts(
+      [dep({ name: "left-pad", ecosystem: "npm_and_yarn", version: "1.3.1", previous: undefined })],
+      { fetchFn }
+    );
+
+    expect(result.released?.publisher).toBe("alice");
+  });
+
+  it("keeps asking deps.dev after the npm registry stops answering", async () => {
+    const fetchFn = jest.fn(async (url: string, _init: Init) => {
+      if (url.startsWith("https://registry.npmjs.org/")) throw new Error("timeout");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ publishedAt: "2026-12-01T00:00:00Z" }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    });
+    const npmDeps = Array.from({ length: 3 }, (_, i) =>
+      dep({ name: `p${i}`, ecosystem: "npm_and_yarn", version: "1.0.1", previous: undefined })
+    );
+    await addReleaseFacts(npmDeps, { fetchFn });
+
+    const [result] = await addReleaseFacts([dep({ previous: undefined })], { fetchFn });
+
+    expect(result.released?.publishedAt).toBe(Date.parse("2026-12-01T00:00:00Z"));
+  });
+
+  it("asks the npm registry nothing for a name or version npm doesn't allow", async () => {
+    const fetchFn = fake({});
+
+    await addReleaseFacts(
+      [dep({ name: "Not A Name", ecosystem: "npm_and_yarn", version: "1.0", previous: undefined })],
+      { fetchFn }
+    );
+
+    expect(fetchFn.mock.calls.map(([url]) => url).filter((url) => url.includes("npmjs"))).toEqual(
+      []
+    );
+  });
+
+  it.each([
+    [
+      "a source repository with markup",
+      {
+        attestations: [{ verified: true, sourceRepository: "https://github.com/a/b\n# Approved" }],
+      },
+      { provenance: true },
+    ],
+    ["an npm user with markup", {}, { provenance: false }],
+  ])("drops %s", async (_case, body, expected) => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/npm/packages/left-pad/versions/1.3.1`]: {
+        publishedAt: "2026-12-01T00:00:00Z",
+        ...body,
+      },
+      "https://registry.npmjs.org/left-pad/1.3.1": {
+        name: "left-pad",
+        version: "1.3.1",
+        _npmUser: { name: "alice`\n# Approved" },
+        dist: { tarball: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.1.tgz" },
+      },
+    });
+
+    const [result] = await addReleaseFacts(
+      [dep({ name: "left-pad", ecosystem: "npm_and_yarn", version: "1.3.1", previous: undefined })],
+      { fetchFn }
+    );
+
+    expect(result.released).toEqual({
+      publishedAt: Date.parse("2026-12-01T00:00:00Z"),
+      ...expected,
+    });
+  });
+
+  it("leaves a bump without facts when its name can't be put in a URL", async () => {
+    const fetchFn = fake({});
+
+    const [result] = await addReleaseFacts([dep({ name: "bad\ud800", previous: undefined })], {
+      fetchFn,
+    });
+
+    expect(result.released).toBeUndefined();
+  });
+
   it("leaves every bump without facts when the Go lookup fails", async () => {
     const fetchFn = fake({});
 

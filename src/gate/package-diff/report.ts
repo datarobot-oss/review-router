@@ -4,10 +4,9 @@ import {
   code,
   count,
   listed,
-  plain,
+  notChecked,
   plural,
   resetPackageDiffClock,
-  sentence,
   startClock,
 } from "./format";
 import { FetchFn, fetchWheel } from "./pypi";
@@ -19,6 +18,10 @@ const PYPI_ECOSYSTEMS = new Set(["pip", "uv"]);
 const MAX_PACKAGES = 10;
 const MAX_NAMES = 10;
 const MAX_FILES = 3;
+// Up to 64 characters of a Python version, including an epoch (`1!2.0`) and a local part
+// (`1.0+x_y-z`). An underscore stands only between letters or digits, where markdown doesn't read
+// it as emphasis.
+const PLAIN_VERSION = /^(?:[0-9A-Za-z.+!-]|(?<=[0-9A-Za-z])_(?=[0-9A-Za-z])){1,64}$/;
 
 export interface DescribeOptions {
   fetchFn?: FetchFn;
@@ -29,6 +32,14 @@ interface Bump {
   name: string;
   previous: string;
   version: string;
+}
+
+/**
+ * A version as it can stand in a line of markdown: as it is when PLAIN_VERSION matches, else a code
+ * span.
+ */
+function versionText(version: string): string {
+  return PLAIN_VERSION.test(version) ? version : code(version);
 }
 
 function bumpsToCheck(dependencies: DependencyFacts[]): Bump[] {
@@ -133,14 +144,13 @@ export async function describePackageDiffs(
 
   const sections: string[] = [];
   for (const bump of bumps.slice(0, MAX_PACKAGES)) {
-    const heading = `### ${code(bump.name)} ${plain(bump.previous)} → ${plain(bump.version)}`;
+    const heading = `### ${code(bump.name)} ${versionText(bump.previous)} → ${versionText(bump.version)}`;
     let body: string[];
     try {
       checkTime();
       body = await describeBump(bump, options.fetchFn, checkTime);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      body = [`Not checked: ${sentence(plain(reason))}`];
+      body = [notChecked(error)];
     }
     sections.push([heading, "", ...body].join("\n"));
   }

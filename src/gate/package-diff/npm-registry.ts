@@ -1,4 +1,5 @@
 import { createHash } from "crypto";
+import { readCapped } from "./download";
 import { FetchFn } from "./pypi";
 
 const REGISTRY_HOST = "registry.npmjs.org";
@@ -120,28 +121,6 @@ function hostedOnRegistry(tarball: string): boolean {
 }
 
 /**
- * Reads a body into one buffer. Cancels the stream and throws `tooLarge()` as soon as the body
- * passes MAX_TARBALL_BYTES, so an oversized body is never held whole.
- */
-async function readCapped(
-  body: ReadableStream<Uint8Array>,
-  tooLarge: () => Error
-): Promise<Buffer> {
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-    total += chunk.value.length;
-    if (total > MAX_TARBALL_BYTES) {
-      await reader.cancel();
-      throw tooLarge();
-    }
-    chunks.push(chunk.value);
-  }
-  return Buffer.concat(chunks);
-}
-
-/**
  * Downloads the tarball that a manifest names and checks it against the sha512 in
  * `dist.integrity`. Follows no redirect, downloads only over HTTPS from registry.npmjs.org, and
  * gives the request TIMEOUT_MS. Throws, before any download, when the tarball is hosted
@@ -171,7 +150,7 @@ export async function fetchTarball(
     new Error(`The tarball of ${label} is larger than ${MAX_TARBALL_MIB} MiB.`);
   if (Number(download.headers?.get("content-length")) > MAX_TARBALL_BYTES) throw tooLarge();
   const bytes = download.body
-    ? await readCapped(download.body, tooLarge)
+    ? await readCapped(download.body, MAX_TARBALL_BYTES, tooLarge)
     : Buffer.from(await download.arrayBuffer());
   if (bytes.length > MAX_TARBALL_BYTES) throw tooLarge();
   if (createHash("sha512").update(bytes).digest("base64") !== expected) {

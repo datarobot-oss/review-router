@@ -1,4 +1,4 @@
-import { code, count, listed, plain, plural, sentence, startClock } from "./format";
+import { byteSize, code, count, listed, notChecked, plural, startClock } from "./format";
 import { LockChange } from "./lockfile";
 import { diffNpm, hasFacts, NpmDiff, snapshotNpm } from "./npm-diff";
 import { fetchManifest, fetchTarball, isPackageVersion } from "./npm-registry";
@@ -12,14 +12,6 @@ const MAX_FILES = 3;
 const MAX_COMMAND_CHARS = 300;
 const MOVED_REGISTRY_LINE =
   "- Moved to the public npm registry from another registry, so the previous version is not compared.";
-const KIB = 1024;
-const MIB = 1024 * KIB;
-
-function size(bytes: number): string {
-  return bytes < MIB
-    ? `${count(Math.max(1, Math.round(bytes / KIB)))} KiB`
-    : `${(bytes / MIB).toFixed(1)} MiB`;
-}
 
 /** A version as it can stand in a line of markdown: as it is when semver, else a code span. */
 function versionText(version: string): string {
@@ -34,12 +26,12 @@ function filesLine(diff: NpmDiff): string {
   const [filesBefore, filesAfter] = diff.scriptFiles;
   const [sizeBefore, sizeAfter] = diff.unpackedSize;
   if (diff.isNew) {
-    const unpacked = sizeAfter > 0 ? ` Unpacked size: ${size(sizeAfter)}.` : "";
+    const unpacked = sizeAfter > 0 ? ` Unpacked size: ${byteSize(sizeAfter)}.` : "";
     return `- JavaScript files: ${count(filesAfter)}.${unpacked}`;
   }
   const files = `- JavaScript files: ${count(filesBefore)} before, ${count(filesAfter)} after.`;
   return sizeBefore > 0 && sizeAfter > 0
-    ? `${files} Unpacked size: ${size(sizeBefore)} before, ${size(sizeAfter)} after.`
+    ? `${files} Unpacked size: ${byteSize(sizeBefore)} before, ${byteSize(sizeAfter)} after.`
     : files;
 }
 
@@ -167,8 +159,7 @@ export async function describeNpmDiffs(
       }
       body = renderDiff(diff);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      body = [`Not checked: ${sentence(plain(reason))}`];
+      body = [notChecked(error)];
     }
     if (change.previousElsewhere) body.unshift(MOVED_REGISTRY_LINE);
     sections.push([heading, "", ...body].join("\n"));

@@ -5,6 +5,9 @@ import { buildWheel, WheelEntry } from "../../fixtures/wheel";
 
 beforeEach(() => resetPackageDiffClock());
 
+const CRAFTED_REASON = "see [x](https://evil.example) <img src=x> &#64;user \u202e done";
+const CRAFTED_LINE = "Not checked: `see [x](https://evil.example) <img src=x> &#64;user   done`";
+
 const dep = (
   name: string,
   previous: string,
@@ -203,7 +206,7 @@ describe("describePackageDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `private-pkg` 1.0 → 1.1\n\nNot checked: PyPI has no release private-pkg 1.0 (HTTP 404)."
+      "### `private-pkg` 1.0 → 1.1\n\nNot checked: `PyPI has no release private-pkg 1.0 (HTTP 404).`"
     );
     expect(report).toContain("### `good` 1.0 → 1.1\n\n- Public API:");
   });
@@ -242,7 +245,7 @@ describe("describePackageDiffs", () => {
     const report = await describePackageDiffs([dep("a", "1.0", "1.1")], slow);
 
     expect(report).toContain(
-      "### `a` 1.0 → 1.1\n\nNot checked: the time limit for package diffs in this run ran out."
+      "### `a` 1.0 → 1.1\n\nNot checked: `the time limit for package diffs in this run ran out`"
     );
   });
 
@@ -256,7 +259,7 @@ describe("describePackageDiffs", () => {
     );
 
     expect(report).toContain(
-      "### `b` 1.0 → 1.1\n\nNot checked: the time limit for package diffs in this run ran out."
+      "### `b` 1.0 → 1.1\n\nNot checked: `the time limit for package diffs in this run ran out`"
     );
     expect(slow.fetchFn).toHaveBeenCalledTimes(4);
   });
@@ -271,8 +274,57 @@ describe("describePackageDiffs", () => {
 
     const report = await describePackageDiffs([dep("b", "1.0", "1.1")], { fetchFn, now });
 
-    expect(report).toContain("Not checked: the time limit for package diffs in this run ran out.");
+    expect(report).toContain("Not checked: `the time limit for package diffs in this run ran out`");
     expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  it("renders a reason that holds markdown, HTML, an entity and an override in one code span", async () => {
+    const fetchFn = jest.fn(
+      async (_url: string, _init: { signal: AbortSignal; redirect: "error" }) => {
+        throw new Error(CRAFTED_REASON);
+      }
+    );
+
+    const report = await describePackageDiffs([dep("pkg", "1.0", "1.1")], { fetchFn });
+
+    expect(report).toContain(`### \`pkg\` 1.0 → 1.1\n\n${CRAFTED_LINE}`);
+    expect(report?.split("\n")).toContain(CRAFTED_LINE);
+  });
+
+  it("renders a version that holds markdown inside a code span", async () => {
+    const fetchFn = fakeIndex({});
+    const crafted = "1.0 [x](https://evil.example)";
+
+    const report = await describePackageDiffs(
+      [dep("a", crafted, "1.1"), dep("b", "1.0", crafted)],
+      { fetchFn }
+    );
+
+    expect(report).toContain("### `a` `1.0 [x](https://evil.example)` → 1.1\n\nNot checked:");
+    expect(report).toContain("### `b` 1.0 → `1.0 [x](https://evil.example)`\n\nNot checked:");
+  });
+
+  it.each(["1.0.post1", "2024.1rc1", "1!2.0+local_build-1"])(
+    "writes the valid version %s as it is",
+    async (version) => {
+      const fetchFn = fakeIndex({});
+
+      const report = await describePackageDiffs([dep("pkg", "1.0", version)], { fetchFn });
+
+      expect(report).toContain(`### \`pkg\` 1.0 → ${version}\n`);
+    }
+  );
+
+  it.each([
+    ["underscores at its ends", "__1.0__"],
+    ["an underscore after a dot", "1._0"],
+    ["65 characters", `1.${"0".repeat(63)}`],
+  ])("renders a version with %s inside a code span", async (_label, version) => {
+    const fetchFn = fakeIndex({});
+
+    const report = await describePackageDiffs([dep("pkg", "1.0", version)], { fetchFn });
+
+    expect(report).toContain(`### \`pkg\` 1.0 → \`${version}\`\n`);
   });
 
   it("keeps a crafted file name on one line of the report", async () => {

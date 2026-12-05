@@ -1,7 +1,8 @@
 import { SyntaxNode } from "@lezer/common";
 import { parser } from "@lezer/python";
 
-export type Capability = "process" | "network" | "native code" | "deserialization" | "dynamic code";
+export type Capability =
+  "process" | "network" | "native code" | "deserialization" | "dynamic code" | "unsafe memory";
 
 // A module counts as a use when it or a dotted prefix of it is listed, so `ctypes.util` is
 // `ctypes`. `urllib` and `http` themselves are left out: `urllib.parse` reaches no network.

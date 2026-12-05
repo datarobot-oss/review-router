@@ -1,6 +1,9 @@
 import * as core from "@actions/core";
 import { Octokit } from "../../types";
 import { DependencyFacts } from "../dependabot";
+import { describeGoDiffs } from "./go-report";
+import { markPublicModules } from "./go-visibility";
+import { changedModules, GoModuleChange, mergeModuleChanges } from "./gosum";
 import {
   changedPackages,
   LockChange,
@@ -12,11 +15,15 @@ import { describeNpmDiffs } from "./npm-report";
 import { describePackageDiffs, DescribeOptions } from "./report";
 
 const NPM_ECOSYSTEM = "npm_and_yarn";
+const GO_ECOSYSTEM = "go_modules";
 const LOCKFILE = /(^|\/)package-lock\.json$/;
 // Lockfiles that the diff doesn't read. A changed one can hold bumps that package-lock.json lacks.
 const OTHER_LOCKFILE = /(^|\/)(yarn\.lock|pnpm-lock\.yaml|npm-shrinkwrap\.json|bun\.lockb?)$/;
 // One lockfile costs two API calls, and a pull request that changes more is not a normal bump.
 const MAX_LOCKFILES = 10;
+const GO_SUM = /(^|\/)go\.sum$/;
+// One go.sum costs two API calls too.
+const MAX_GO_SUMS = 10;
 
 /** The pull request a diff covers: both commits of its range and the files it changes. */
 export interface PullRange {
@@ -46,6 +53,36 @@ async function readContent(
   return data as unknown as string;
 }
 
+/** A file at the base and at the head of the pull request, or why it can't be read. */
+type FilePair = { base: string | undefined; head: string } | { unused: string };
+
+/**
+ * Reads a file at the base and at the head of the pull request. A file that is missing at base
+ * has an undefined `base`. The file is unused when either side can't be read, other than a base
+ * that is missing. The reason never holds file content or an error message.
+ */
+async function readFilePair(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  pull: PullRange,
+  path: string
+): Promise<FilePair> {
+  try {
+    const [base, head] = await Promise.all([
+      readContent(octokit, owner, repo, path, pull.baseSha).catch((error) => {
+        if (isNotFound(error)) return undefined;
+        throw error;
+      }),
+      readContent(octokit, owner, repo, path, pull.headSha),
+    ]);
+    return { base, head };
+  } catch (error) {
+    const status = (error as { status?: unknown } | null)?.status;
+    return { unused: typeof status === "number" ? `unreadable (HTTP ${status})` : "unreadable" };
+  }
+}
+
 /**
  * The changes of one lockfile and the names it resolves from another registry, or why the
  * changes can't be told.
@@ -66,20 +103,9 @@ async function readLockfile(
   pull: PullRange,
   path: string
 ): Promise<LockfileRead> {
-  let base: string | undefined;
-  let head: string;
-  try {
-    [base, head] = await Promise.all([
-      readContent(octokit, owner, repo, path, pull.baseSha).catch((error) => {
-        if (isNotFound(error)) return undefined;
-        throw error;
-      }),
-      readContent(octokit, owner, repo, path, pull.headSha),
-    ]);
-  } catch (error) {
-    const status = (error as { status?: unknown } | null)?.status;
-    return { unused: typeof status === "number" ? `unreadable (HTTP ${status})` : "unreadable" };
-  }
+  const pair = await readFilePair(octokit, owner, repo, pull, path);
+  if ("unused" in pair) return pair;
+  const { base, head } = pair;
   try {
     const changes = changedPackages(base, head);
     return changes
@@ -150,17 +176,77 @@ async function npmChanges(
   return mergeChanges(unused ? [...changes, namedBumps(dependencies, elsewhere)] : changes);
 }
 
+function logUnusedGoSum(path: string, reason: string): void {
+  // JSON.stringify keeps a crafted path on one line.
+  core.info(`Package diff: ${JSON.stringify(path)} not used (${reason}).`);
+}
+
+/**
+ * Reads the changes of one `go.sum` between the base and the head of the pull request. The file is
+ * unused when either side can't be read, other than a base that is missing, when either side isn't
+ * text, or when its parse throws.
+ */
+async function readGoSum(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  pull: PullRange,
+  path: string
+): Promise<{ changes: GoModuleChange[] } | { unused: string }> {
+  const pair = await readFilePair(octokit, owner, repo, pull, path);
+  if ("unused" in pair) return pair;
+  const { base, head } = pair;
+  // The API returns JSON, not text, for a directory or a submodule.
+  if ((base !== undefined && typeof base !== "string") || typeof head !== "string") {
+    return { unused: "not a text file" };
+  }
+  try {
+    return { changes: changedModules(base, head) };
+  } catch {
+    return { unused: "can't be parsed" };
+  }
+}
+
+/**
+ * The Go modules that the changed `go.sum` files add or move to another version, marked public
+ * or not. Reads at most MAX_GO_SUMS files, in path order. A `go.sum` that is not used is logged
+ * with the reason and adds no module.
+ */
+async function goChanges(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  pull: PullRange
+): Promise<GoModuleChange[]> {
+  const goSums = [...new Set(pull.files.filter((file) => GO_SUM.test(file)))].sort();
+  const reads = await Promise.all(
+    goSums.slice(0, MAX_GO_SUMS).map((path) => readGoSum(octokit, owner, repo, pull, path))
+  );
+  const changes: GoModuleChange[][] = [];
+  reads.forEach((read, index) => {
+    if ("unused" in read) logUnusedGoSum(goSums[index], read.unused);
+    else changes.push(read.changes);
+  });
+  for (const path of goSums.slice(MAX_GO_SUMS)) {
+    logUnusedGoSum(path, `over the limit of ${MAX_GO_SUMS} go.sum files`);
+  }
+  return markPublicModules(octokit, mergeModuleChanges(changes));
+}
+
 /**
  * Describes what changed inside the packages that a Dependabot pull request bumps: the pip and
- * uv packages Dependabot names, and every npm package that the changed `package-lock.json` files
- * add or move to another version. Reads at most MAX_LOCKFILES lockfiles, in path order. Also
- * checks the npm bumps Dependabot names for a lockfile that can't be read or has no `packages`
- * map, for a lockfile over the cap, when no `package-lock.json` changed, and when the pull
- * request changes a `yarn.lock`, `pnpm-lock.yaml`, `npm-shrinkwrap.json`, `bun.lock` or
- * `bun.lockb`. Skips a named bump whose name or `@scope/` a lockfile that it read resolves from
- * another registry. Logs each lockfile it doesn't use with the reason. Returns the Python and
- * npm sections as markdown joined by a blank line, or undefined when neither has one. Never
- * throws.
+ * uv packages Dependabot names, every npm package that the changed `package-lock.json` files add
+ * or move to another version, and every Go module that the changed `go.sum` files add or move to
+ * another version. Reads at most MAX_LOCKFILES lockfiles and at most MAX_GO_SUMS `go.sum` files,
+ * each in path order. Also checks the npm bumps Dependabot names for a lockfile that can't be
+ * read or has no `packages` map, for a lockfile over the cap, when no `package-lock.json`
+ * changed, and when the pull request changes a `yarn.lock`, `pnpm-lock.yaml`,
+ * `npm-shrinkwrap.json`, `bun.lock` or `bun.lockb`. Skips a named bump whose name or `@scope/` a
+ * lockfile that it read resolves from another registry. Takes the Go modules from the `go.sum`
+ * files alone, and downloads only those that `markPublicModules` marks public. Runs the npm part
+ * when a dependency has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`.
+ * Logs each lockfile and `go.sum` it doesn't use with the reason. Returns the Python, npm and Go
+ * sections as markdown joined by a blank line, or undefined when none has one. Never throws.
  */
 export async function describeDependencyDiffs(
   octokit: Octokit,
@@ -174,6 +260,9 @@ export async function describeDependencyDiffs(
   const npm = dependencies.some((dep) => dep.ecosystem === NPM_ECOSYSTEM)
     ? await describeNpmDiffs(await npmChanges(octokit, owner, repo, pull, dependencies), options)
     : undefined;
-  const sections = [python, npm].filter((section) => section !== undefined);
+  const go = dependencies.some((dep) => dep.ecosystem === GO_ECOSYSTEM)
+    ? await describeGoDiffs(await goChanges(octokit, owner, repo, pull), options)
+    : undefined;
+  const sections = [python, npm, go].filter((section) => section !== undefined);
   return sections.length > 0 ? sections.join("\n\n") : undefined;
 }

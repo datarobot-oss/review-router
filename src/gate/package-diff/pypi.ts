@@ -11,19 +11,23 @@ const LINUX_WHEEL = /manylinux\S*x86_64\.whl$/;
 // The Python, ABI and platform tags that end a wheel name: `-cp312-cp312-manylinux...whl`.
 const CPYTHON_TAGS = /-cp(\d)(\d+)-[^-]+-[^-]+\.whl$/;
 
-export type FetchFn = (
-  url: string,
-  init: { signal: AbortSignal; redirect: "error" }
-) => Promise<{
-  ok: boolean;
-  status: number;
-  /** Present on a real response. A fake may leave it out. */
-  headers?: { get(name: string): string | null };
-  /** Present on a real response. A reader that finds it can stop a download part way. */
-  body?: ReadableStream<Uint8Array> | null;
-  json: () => Promise<unknown>;
-  arrayBuffer: () => Promise<ArrayBuffer>;
-}>;
+// A method signature, because TypeScript checks the parameters of a method in both directions.
+// A fake that accepts only `redirect: "error"` stays assignable to FetchFn.
+export type FetchFn = {
+  fetch(
+    url: string,
+    init: { signal: AbortSignal; redirect: "error" | "manual" }
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    /** Present on a real response. A fake may leave it out. */
+    headers?: { get(name: string): string | null };
+    /** Present on a real response. A reader that finds it can stop a download part way. */
+    body?: ReadableStream<Uint8Array> | null;
+    json: () => Promise<unknown>;
+    arrayBuffer: () => Promise<ArrayBuffer>;
+  }>;
+}["fetch"];
 
 /** One file of a release, as the PyPI JSON API lists it. */
 export interface ReleaseFile {

@@ -131,9 +131,9 @@ async function describeChange(
  * does a change whose path or version, new or previous, `assertProxyRequest` rejects. Once the time
  * limit shared with the Python and npm diffs has passed, the module in progress and each later
  * public module get the time limit as their reason. Names each module that has nothing to report
- * once, however many of its versions have none. Returns markdown for the check details, or
- * undefined when the list is empty. Never throws: a module that can't be checked gets its reason
- * instead.
+ * once, however many of its versions have none, and only when no version of it has a section.
+ * Returns markdown for the check details, or undefined when the list is empty. Never throws: a
+ * module that can't be checked gets its reason instead.
  */
 export async function describeGoDiffs(
   changes: GoModuleChange[],
@@ -147,6 +147,7 @@ export async function describeGoDiffs(
 
   const sections: string[] = [];
   const withoutFacts = new Set<string>();
+  const withSections = new Set<string>();
   for (const change of publicChanges) {
     const title = heading(change.path, change.previous, change.version, isModuleVersion);
     let body: string[];
@@ -163,13 +164,13 @@ export async function describeGoDiffs(
       body = [notChecked(error)];
     }
     sections.push([title, "", ...body].join("\n"));
+    withSections.add(change.path);
   }
 
   const parts = [...sections];
-  if (withoutFacts.size > 0) {
-    parts.push(
-      nothingToReport([...withoutFacts], sections.length > 0, ["module", "modules"], MAX_NAMES)
-    );
+  const quiet = [...withoutFacts].filter((path) => !withSections.has(path));
+  if (quiet.length > 0) {
+    parts.push(nothingToReport(quiet, sections.length > 0, ["module", "modules"], MAX_NAMES));
   }
   if (possiblyPrivate.length > 0) {
     const paths = possiblyPrivate.map((change) => change.path);

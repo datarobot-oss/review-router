@@ -444,6 +444,18 @@ describe("describeGoDiffs", () => {
     expect(report).toContain("\n\n2 modules changed with nothing to report: `a.io/x`, `a.io/y`.");
   });
 
+  it("leaves a module that has a section out of the nothing-to-report line", async () => {
+    const before = release("a.io/x", "v1.0.0", { "a.go": PLAIN });
+    const loud = release("a.io/x", "v1.1.0", { "a.go": importing("net") });
+    const quiet = release("a.io/x", "v1.2.0", { "a.go": `${PLAIN}// v2\n` });
+    const fetchFn = fakeProxy([before, loud, quiet]);
+
+    const report = await describeGoDiffs([bump(before, loud), bump(before, quiet)], { fetchFn });
+
+    expect(report).toContain("### `a.io/x` v1.0.0 → v1.1.0");
+    expect(report).not.toContain("changed with nothing to report");
+  });
+
   it("says one module changed with nothing to report when its two new versions have none", async () => {
     const [before, second] = quietUpgrade("a.io/x");
     const third = release("a.io/x", "v1.2.0", { "a.go": `${PLAIN}// v3\n` });

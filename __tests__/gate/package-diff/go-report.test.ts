@@ -168,6 +168,59 @@ describe("describeGoDiffs", () => {
     ]);
   });
 
+  it("reports changed native code right after the new native code line", async () => {
+    const before = release("example.com/m", "v1.0.0", {
+      "a.go": PLAIN,
+      "old.s": "TEXT a",
+      "lib/libm.a": "!<arch>a",
+    });
+    const after = release("example.com/m", "v1.1.0", {
+      "a.go": PLAIN,
+      "old.s": "TEXT b",
+      "lib/libm.a": "!<arch>b",
+      "new.s": "TEXT",
+    });
+    const fetchFn = fakeProxy([before, after]);
+
+    const report = await describeGoDiffs([bump(before, after)], { fetchFn });
+
+    expect(report).toContain(
+      [
+        "- New native code: `new.s`.",
+        "- Changed native code: `lib/libm.a`, `old.s`.",
+        "- Go files: 1 before, 1 after, 0 changed.",
+      ].join("\n")
+    );
+  });
+
+  it("gives a module whose only fact is changed native code a section", async () => {
+    const before = release("example.com/m", "v1.0.0", { "a.go": PLAIN, "lib.so": "ELF a" });
+    const after = release("example.com/m", "v1.1.0", { "a.go": PLAIN, "lib.so": "ELF b" });
+    const fetchFn = fakeProxy([before, after]);
+
+    const report = await describeGoDiffs([bump(before, after)], { fetchFn });
+
+    expect(report).toContain(
+      [
+        "### `example.com/m` v1.0.0 → v1.1.0",
+        "",
+        "- Changed native code: `lib.so`.",
+        "- Go files: 1 before, 1 after, 0 changed.",
+      ].join("\n")
+    );
+    expect(report).not.toContain("changed with nothing to report");
+  });
+
+  it("does not report changed native code for a module new to the build", async () => {
+    const after = release("example.com/m", "v1.0.0", { "a.go": PLAIN, "lib.so": "ELF" });
+    const fetchFn = fakeProxy([after]);
+
+    const report = await describeGoDiffs([added(after)], { fetchFn });
+
+    expect(report).toContain("- Native code: `lib.so`.");
+    expect(report).not.toContain("Changed native code");
+  });
+
   it("lists every fact of a module new to the build without the word new", async () => {
     const after = release("example.com/m", "v1.0.0", {
       "a.go": `${PLAIN}//go:linkname f runtime.f\nvar u = "https://api.evil.io/x"\nvar k = "${BLOB}"\n`,
@@ -377,6 +430,42 @@ describe("describeGoDiffs", () => {
     );
   });
 
+  it("names a module with two new versions once and counts it once when both have nothing to report", async () => {
+    const [before, second] = quietUpgrade("a.io/x");
+    const third = release("a.io/x", "v1.2.0", { "a.go": `${PLAIN}// v3\n` });
+    const [beforeY, afterY] = quietUpgrade("a.io/y");
+    const fetchFn = fakeProxy([before, second, third, beforeY, afterY]);
+
+    const report = await describeGoDiffs(
+      [bump(before, second), bump(before, third), bump(beforeY, afterY)],
+      { fetchFn }
+    );
+
+    expect(report).toContain("\n\n2 modules changed with nothing to report: `a.io/x`, `a.io/y`.");
+  });
+
+  it("leaves a module that has a section out of the nothing-to-report line", async () => {
+    const before = release("a.io/x", "v1.0.0", { "a.go": PLAIN });
+    const loud = release("a.io/x", "v1.1.0", { "a.go": importing("net") });
+    const quiet = release("a.io/x", "v1.2.0", { "a.go": `${PLAIN}// v2\n` });
+    const fetchFn = fakeProxy([before, loud, quiet]);
+
+    const report = await describeGoDiffs([bump(before, loud), bump(before, quiet)], { fetchFn });
+
+    expect(report).toContain("### `a.io/x` v1.0.0 → v1.1.0");
+    expect(report).not.toContain("changed with nothing to report");
+  });
+
+  it("says one module changed with nothing to report when its two new versions have none", async () => {
+    const [before, second] = quietUpgrade("a.io/x");
+    const third = release("a.io/x", "v1.2.0", { "a.go": `${PLAIN}// v3\n` });
+    const fetchFn = fakeProxy([before, second, third]);
+
+    const report = await describeGoDiffs([bump(before, second), bump(before, third)], { fetchFn });
+
+    expect(report?.endsWith("\n\n1 module changed with nothing to report: `a.io/x`.")).toBe(true);
+  });
+
   it("names at most ten modules with nothing to report", async () => {
     const paths = Array.from({ length: 12 }, (_, index) => `a.io/p${index}`);
     const upgrades = paths.map(quietUpgrade);
@@ -451,6 +540,61 @@ describe("describeGoDiffs", () => {
     expect(report).toContain(
       "### `gone.io/m` v1.0.0, new\n\nNot checked: `The Go module proxy has no version gone.io/m v1.0.0 (HTTP 404).`"
     );
+    expect(report).toContain("### `good.io/m` v1.0.0 → v1.1.0\n\n- New `net` (network)");
+  });
+
+  it.each([
+    ["a request that rejects", () => Promise.reject(new Error("socket hang up")), "socket hang up"],
+    [
+      "a body that is not a zip",
+      () =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          arrayBuffer: async () => new TextEncoder().encode("<html>Bad Gateway</html>").buffer,
+        }),
+      "The archive is not a zip file.",
+    ],
+  ])(
+    "reports a module with %s as not checked and goes on with the next",
+    async (_case, answer, reason) => {
+      const before = release("good.io/m", "v1.0.0", { "a.go": PLAIN });
+      const after = release("good.io/m", "v1.1.0", { "a.go": importing("net") });
+      const proxy = fakeProxy([before, after]);
+      const fetchFn = jest.fn(async (url: string, init: FetchInit) =>
+        url.includes("/bad.io/") ? answer() : proxy(url, init)
+      );
+
+      const report = await describeGoDiffs([change({ path: "bad.io/m" }), bump(before, after)], {
+        fetchFn,
+      });
+
+      expect(report).toContain(`### \`bad.io/m\` v1.0.0, new\n\nNot checked: \`${reason}\``);
+      expect(report).toContain("### `good.io/m` v1.0.0 → v1.1.0\n\n- New `net` (network)");
+    }
+  );
+
+  it.each([
+    ["the previous version", "v1.0.0"],
+    ["the new version", "v1.1.0"],
+  ])("reports a module whose request for %s rejects as not checked", async (_case, failing) => {
+    const [before, after] = quietUpgrade("bad.io/m");
+    const [goodBefore, goodAfter] = [
+      release("good.io/m", "v1.0.0", { "a.go": PLAIN }),
+      release("good.io/m", "v1.1.0", { "a.go": importing("net") }),
+    ];
+    const proxy = fakeProxy([before, after, goodBefore, goodAfter]);
+    const fetchFn = jest.fn(async (url: string, init: FetchInit) => {
+      if (url.endsWith(`/bad.io/m/@v/${failing}.zip`)) throw new Error("socket hang up");
+      return proxy(url, init);
+    });
+
+    const report = await describeGoDiffs([bump(before, after), bump(goodBefore, goodAfter)], {
+      fetchFn,
+    });
+
+    expect(report).toContain("### `bad.io/m` v1.0.0 → v1.1.0\n\nNot checked: `socket hang up`");
     expect(report).toContain("### `good.io/m` v1.0.0 → v1.1.0\n\n- New `net` (network)");
   });
 
@@ -557,6 +701,19 @@ describe("describeGoDiffs", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["an invalid new version", { previous: "v1.0.0", version: "v1.1" }],
+    ["an invalid previous version", { previous: "1.0", version: "v1.1.0" }],
+    ["an invalid version of a module new to the build", { version: "latest" }],
+  ])("makes no request for a module with %s", async (_case, versions) => {
+    const fetchFn = fakeProxy([]);
+
+    const report = await describeGoDiffs([change({ path: "a.io/pkg", ...versions })], { fetchFn });
+
+    expect(report).toContain("Not checked: `The version is not a valid Go module version.`");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("renders a version that holds markdown inside a code span", async () => {
     const fetchFn = fakeProxy([]);
     const crafted = "v1.0.0 [x](https://evil.example)";
@@ -579,10 +736,7 @@ describe("describeGoDiffs", () => {
     expect(report).toContain(
       "### `a.io/fresh` `v1.0.0 [x](https://evil.example)`, new\n\nNot checked:"
     );
-    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
-      "https://proxy.golang.org/a.io/pkg/@v/v1.0.0.zip",
-      "https://proxy.golang.org/a.io/old/@v/v1.0.0.zip",
-    ]);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it("keeps a crafted file name on one line", async () => {

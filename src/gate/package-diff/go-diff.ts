@@ -69,6 +69,11 @@ export interface GoDiff {
    * no build file imported.
    */
   newNative: string[];
+  /**
+   * Native files that the build set of both versions holds and whose bytes differ. Empty for a new
+   * module. Not a file that `newNative` lists.
+   */
+  changedNative: string[];
   /** Hosts in changed files that no old version of a changed file has. */
   newHosts: string[];
   /** Changed files with a long base64 string that the old version of the file lacked. */
@@ -244,6 +249,190 @@ function read<T>(
   }
 }
 
+/** The Go source files of the new version that are new or differ from the old version. */
+interface ChangedFiles {
+  /** Paths of the changed files, in the order of the new version. */
+  paths: string[];
+  pathSet: Set<string>;
+  /** The changed files that are over MAX_READ_BYTES in the old version. */
+  largeOld: Set<string>;
+  /** The changed files that are over MAX_READ_BYTES in the new version. */
+  largeNew: Set<string>;
+}
+
+function changedFiles(oldFiles: ModuleFiles, newFiles: ModuleFiles): ChangedFiles {
+  const paths = [...newFiles]
+    .filter(([path, file]) => oldFiles.get(path)?.sha256 !== file.sha256)
+    .map(([path]) => path);
+  return {
+    paths,
+    pathSet: new Set(paths),
+    largeOld: new Set(paths.filter((path) => isTooLarge(oldFiles.get(path)))),
+    largeNew: new Set(paths.filter((path) => isTooLarge(newFiles.get(path)))),
+  };
+}
+
+/** The scans of the files that were read in full, and the imports of every file that was read. */
+interface Scans {
+  scans: Map<string, GoFileScan>;
+  imports: Map<string, Set<string>>;
+}
+
+/**
+ * Scans in full each changed file of `after` that is not too large, and reads only the imports of
+ * a large one. A file that can't be read goes into `unread`.
+ */
+function scanChangedFiles(
+  after: ModuleZip,
+  changed: ChangedFiles,
+  unread: Set<string>,
+  beforeEachFile?: () => void
+): Scans {
+  const result: Scans = { scans: new Map(), imports: new Map() };
+  for (const path of changed.paths) {
+    if (changed.largeNew.has(path)) {
+      const imports = read(after, path, unread, scanGoImports);
+      if (imports) result.imports.set(path, imports);
+    } else {
+      beforeEachFile?.();
+      const scan = read(after, path, unread, scanGoFile);
+      if (scan) {
+        result.scans.set(path, scan);
+        result.imports.set(path, scan.imports);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Scans in full each changed file of `before` that is not too large, and reads only the imports of
+ * a large changed file and of a file that `newFiles` lacks. Skips the unchanged files that
+ * `newFiles` holds, since the new version supplies their imports. A file that can't be read goes
+ * into `unread`.
+ */
+function scanOldFiles(
+  before: ModuleZip | undefined,
+  oldFiles: ModuleFiles,
+  newFiles: ModuleFiles,
+  changed: ChangedFiles,
+  unread: Set<string>,
+  beforeEachFile?: () => void
+): Scans {
+  const result: Scans = { scans: new Map(), imports: new Map() };
+  if (!before) return result;
+  for (const path of oldFiles.keys()) {
+    if (changed.pathSet.has(path) && !changed.largeOld.has(path)) {
+      beforeEachFile?.();
+      const scan = read(before, path, unread, scanGoFile);
+      if (scan) result.scans.set(path, scan);
+    } else if (changed.pathSet.has(path) || !newFiles.has(path)) {
+      const imports = read(before, path, unread, scanGoImports);
+      if (imports) result.imports.set(path, imports);
+    }
+  }
+  return result;
+}
+
+/**
+ * Reads the imports of each file of `after` that is not changed. A file that can't be read goes
+ * into `unreadNew` and `unreadOld`, since its old version is the same file.
+ */
+function readUnchangedImports(
+  after: ModuleZip,
+  newFiles: ModuleFiles,
+  changed: ChangedFiles,
+  unreadNew: Set<string>,
+  unreadOld: Set<string>
+): Map<string, Set<string>> {
+  const importsByPath = new Map<string, Set<string>>();
+  for (const path of newFiles.keys()) {
+    if (changed.pathSet.has(path)) continue;
+    const imports = read(after, path, unreadNew, scanGoImports);
+    if (imports) importsByPath.set(path, imports);
+    else unreadOld.add(path);
+  }
+  return importsByPath;
+}
+
+/**
+ * The capability imports of the changed files that `oldImports` lacks, each with its files, sorted
+ * by import and by path.
+ */
+function newCapabilityUses(
+  changedImports: Map<string, Set<string>>,
+  oldImports: Set<string>,
+  newToPackage: boolean
+): NewUse[] {
+  const uses = new Map<string, NewUse>();
+  for (const [path, imports] of changedImports) {
+    for (const imported of imports) {
+      const capability = goCapability(imported);
+      if (!capability || oldImports.has(imported)) continue;
+      const use: NewUse = uses.get(imported) ?? {
+        use: imported,
+        capability,
+        files: [],
+        newToPackage,
+      };
+      use.files.push(path);
+      uses.set(imported, use);
+    }
+  }
+  return [...uses.values()]
+    .map((use) => ({ ...use, files: use.files.sort() }))
+    .sort((a, b) => a.use.localeCompare(b.use));
+}
+
+/**
+ * The native files of the new version that the build of the old version lacks, and those that both
+ * versions build and whose bytes differ, each in sorted order.
+ */
+function nativeFiles(
+  before: ModuleZip | undefined,
+  after: ModuleZip,
+  oldTestdata: ReadonlySet<string>,
+  newTestdata: ReadonlySet<string>
+): { added: string[]; changed: string[] } {
+  const added: string[] = [];
+  const changed: string[] = [];
+  for (const [path, file] of after.files) {
+    if (!isNative(path, newTestdata)) continue;
+    const old = before?.files.get(path);
+    if (!old || !isNative(path, oldTestdata)) added.push(path);
+    else if (old.sha256 !== file.sha256) changed.push(path);
+  }
+  return { added: added.sort(), changed: changed.sort() };
+}
+
+/** The directories where a file imports something in RUNS_COMMANDS. */
+function commandDirectories(...importsOfFiles: Map<string, Set<string>>[]): Set<string> {
+  const directories = new Set<string>();
+  for (const importsByPath of importsOfFiles) {
+    for (const [path, imports] of importsByPath) {
+      if ([...imports].some((imported) => RUNS_COMMANDS.has(imported))) {
+        directories.add(directoryOf(path));
+      }
+    }
+  }
+  return directories;
+}
+
+/** The files whose new scan has `fact` and whose old scan, if any, lacks it, in sorted order. */
+function gainedFiles(
+  newScans: Map<string, GoFileScan>,
+  oldScans: Map<string, GoFileScan>,
+  fact: (scan: GoFileScan) => boolean
+): string[] {
+  return [...newScans]
+    .filter(([path, scan]) => {
+      const old = oldScans.get(path);
+      return fact(scan) && !(old && fact(old));
+    })
+    .map(([path]) => path)
+    .sort();
+}
+
 /**
  * Compares two versions of a Go module, or lists what a new module holds when `before` is
  * undefined. Reads the `.go` files that don't end in `_test.go`, are outside `testdata` and have no
@@ -264,123 +453,46 @@ export function diffModules(
 ): GoDiff {
   const oldTestdata = before ? importedTestdata(before) : NO_DIRECTORIES;
   const newTestdata = importedTestdata(after);
-  const builtBefore = (path: string): boolean =>
-    before !== undefined && before.files.has(path) && isNative(path, oldTestdata);
   const oldFiles = goSources(before, oldTestdata);
   const newFiles = goSources(after, newTestdata);
-  const changed = [...newFiles]
-    .filter(([path, file]) => oldFiles.get(path)?.sha256 !== file.sha256)
-    .map(([path]) => path);
-  const changedSet = new Set(changed);
-  const largeOld = new Set(changed.filter((path) => isTooLarge(oldFiles.get(path))));
-  const largeNew = new Set(changed.filter((path) => isTooLarge(newFiles.get(path))));
+  const changed = changedFiles(oldFiles, newFiles);
   const unreadOld = new Set<string>();
   const unreadNew = new Set<string>();
 
-  const scanInFull = (zip: ModuleZip, path: string, unread: Set<string>) => {
-    beforeEachFile?.();
-    return read(zip, path, unread, scanGoFile);
-  };
-
-  const newScans = new Map<string, GoFileScan>();
-  const changedImports = new Map<string, Set<string>>();
-  for (const path of changed) {
-    if (largeNew.has(path)) {
-      const imports = read(after, path, unreadNew, scanGoImports);
-      if (imports) changedImports.set(path, imports);
-    } else {
-      const scan = scanInFull(after, path, unreadNew);
-      if (scan) {
-        newScans.set(path, scan);
-        changedImports.set(path, scan.imports);
-      }
-    }
-  }
-
-  const oldScans = new Map<string, GoFileScan>();
-  const oldImportsOnly = new Map<string, Set<string>>();
-  if (before) {
-    for (const path of oldFiles.keys()) {
-      if (changedSet.has(path) && !largeOld.has(path)) {
-        const scan = scanInFull(before, path, unreadOld);
-        if (scan) oldScans.set(path, scan);
-      } else if (changedSet.has(path) || !newFiles.has(path)) {
-        const imports = read(before, path, unreadOld, scanGoImports);
-        if (imports) oldImportsOnly.set(path, imports);
-      }
-    }
-  }
-
-  const unchangedImports = new Map<string, Set<string>>();
-  for (const path of newFiles.keys()) {
-    if (changedSet.has(path)) continue;
-    const imports = read(after, path, unreadNew, scanGoImports);
-    if (imports) unchangedImports.set(path, imports);
-    else unreadOld.add(path);
-  }
+  const newRead = scanChangedFiles(after, changed, unreadNew, beforeEachFile);
+  const oldRead = scanOldFiles(before, oldFiles, newFiles, changed, unreadOld, beforeEachFile);
+  const unchangedImports = readUnchangedImports(after, newFiles, changed, unreadNew, unreadOld);
 
   const oldImports = union([
-    ...[...oldScans.values()].map((scan) => scan.imports),
+    ...[...oldRead.scans.values()].map((scan) => scan.imports),
     ...unchangedImports.values(),
-    ...oldImportsOnly.values(),
+    ...oldRead.imports.values(),
   ]);
-  const newToPackage = unreadOld.size === 0;
-  const uses = new Map<string, NewUse>();
-  for (const [path, imports] of changedImports) {
-    for (const imported of imports) {
-      const capability = goCapability(imported);
-      if (!capability || oldImports.has(imported)) continue;
-      const use: NewUse = uses.get(imported) ?? {
-        use: imported,
-        capability,
-        files: [],
-        newToPackage,
-      };
-      use.files.push(path);
-      uses.set(imported, use);
-    }
-  }
-  const newUses = [...uses.values()]
-    .map((use) => ({ ...use, files: use.files.sort() }))
-    .sort((a, b) => a.use.localeCompare(b.use));
-
-  const runsCommands = new Set<string>();
-  const noteImports = (path: string, imports: Set<string>) => {
-    if ([...imports].some((imported) => RUNS_COMMANDS.has(imported))) {
-      runsCommands.add(directoryOf(path));
-    }
-  };
-  for (const [path, imports] of changedImports) noteImports(path, imports);
-  for (const [path, imports] of unchangedImports) noteImports(path, imports);
-
-  const gained = (fact: (scan: GoFileScan) => boolean): string[] =>
-    [...newScans]
-      .filter(([path, scan]) => {
-        const old = oldScans.get(path);
-        return fact(scan) && !(old && fact(old));
-      })
-      .map(([path]) => path)
-      .sort();
-  const inCommandPackage = (path: string) => runsCommands.has(directoryOf(path));
-  const oldHosts = union(changed.map((path) => oldScans.get(path)?.hosts ?? new Set<string>()));
+  const commandPackages = commandDirectories(newRead.imports, unchangedImports);
+  const inCommandPackage = (path: string) => commandPackages.has(directoryOf(path));
+  const native = nativeFiles(before, after, oldTestdata, newTestdata);
+  const gained = (fact: (scan: GoFileScan) => boolean) =>
+    gainedFiles(newRead.scans, oldRead.scans, fact);
+  const oldHosts = union(
+    changed.paths.map((path) => oldRead.scans.get(path)?.hosts ?? new Set<string>())
+  );
 
   return {
     isNew: before === undefined,
-    newUses,
+    newUses: newCapabilityUses(newRead.imports, oldImports, unreadOld.size === 0),
     newInits: gained((scan) => scan.init).filter(inCommandPackage),
     newVarCalls: gained((scan) => scan.varCalls).filter(inCommandPackage),
     newLinkname: gained((scan) => scan.linkname),
-    newNative: [...after.files.keys()]
-      .filter((path) => isNative(path, newTestdata) && !builtBefore(path))
-      .sort(),
-    newHosts: [...union([...newScans.values()].map((scan) => scan.hosts))]
+    newNative: native.added,
+    changedNative: native.changed,
+    newHosts: [...union([...newRead.scans.values()].map((scan) => scan.hosts))]
       .filter((host) => !oldHosts.has(host))
       .sort(),
     newBlobs: gained((scan) => scan.blob),
     goFiles: [oldFiles.size, newFiles.size],
-    changedFiles: changed.length,
+    changedFiles: changed.paths.length,
     zipSize: [before?.size ?? 0, after.size],
-    notRead: [...union([largeOld, largeNew, unreadOld, unreadNew])].sort(),
+    notRead: [...union([changed.largeOld, changed.largeNew, unreadOld, unreadNew])].sort(),
   };
 }
 
@@ -396,6 +508,7 @@ export function hasGoFacts(diff: GoDiff): boolean {
     diff.newVarCalls.length > 0 ||
     diff.newLinkname.length > 0 ||
     diff.newNative.length > 0 ||
+    diff.changedNative.length > 0 ||
     diff.newHosts.length > 0 ||
     diff.newBlobs.length > 0 ||
     diff.notRead.length > 0

@@ -1,0 +1,510 @@
+import { createHash } from "crypto";
+import { diffModules, GoDiff, hasGoFacts } from "../../../src/gate/package-diff/go-diff";
+import { ModuleZip } from "../../../src/gate/package-diff/go-zip";
+import * as golang from "../../../src/gate/package-diff/golang";
+
+const MAX_READ_BYTES = 10 * 1024 * 1024;
+const OVER_FILE_LIMIT = MAX_READ_BYTES + 1;
+const BLOB = "A".repeat(200);
+const CRASH = "// crash";
+const PLAIN = "package m\n";
+const { scanGoFile, scanGoImports } = golang;
+
+type Files = Record<string, string | { content: string; size: number }>;
+
+const importing = (path: string, body = "") => `package m\nimport "${path}"\n${body}`;
+const sized = (content: string, size: number) => ({ content, size });
+
+const moduleZip = (files: Files, archiveSize = 0): ModuleZip => {
+  const entries = Object.entries(files).map(([path, file]) => ({
+    path,
+    content: typeof file === "string" ? file : file.content,
+    size: typeof file === "string" ? Buffer.byteLength(file) : file.size,
+  }));
+  const contents = new Map(entries.map(({ path, content }) => [path, content]));
+  return {
+    h1: "h1:fake",
+    files: new Map(
+      entries.map(({ path, content, size }) => [
+        path,
+        { sha256: createHash("sha256").update(content).digest("hex"), size },
+      ])
+    ),
+    size: archiveSize,
+    text: jest.fn((path: string) => {
+      const content = contents.get(path);
+      if (content === undefined) throw new Error(`${path} is not in the module zip.`);
+      return content;
+    }),
+  };
+};
+
+const diff = (before: Files | undefined, after: Files, beforeEachFile?: () => void): GoDiff =>
+  diffModules(before && moduleZip(before), moduleZip(after), beforeEachFile);
+
+describe("diffModules capability imports", () => {
+  it("reports a capability import new to the module", () => {
+    const result = diff({ "run.go": PLAIN }, { "run.go": importing("os/exec") });
+
+    expect(result.newUses).toEqual([
+      { use: "os/exec", capability: "process", files: ["run.go"], newToPackage: true },
+    ]);
+  });
+
+  it("lists the changed files that import it in sorted order", () => {
+    const result = diff(
+      { "b.go": PLAIN, "a.go": PLAIN },
+      { "b.go": importing("net"), "a.go": importing("net") }
+    );
+
+    expect(result.newUses[0].files).toEqual(["a.go", "b.go"]);
+  });
+
+  it("lists the uses in sorted order", () => {
+    const result = diff(
+      { "a.go": PLAIN },
+      { "a.go": 'package m\nimport (\n\t"unsafe"\n\t"net/http"\n)\n' }
+    );
+
+    expect(result.newUses.map((use) => use.use)).toEqual(["net/http", "unsafe"]);
+  });
+
+  it("ignores a capability that an unchanged file imports", () => {
+    const result = diff(
+      { "a.go": importing("net"), "b.go": PLAIN },
+      { "a.go": importing("net"), "b.go": importing("net") }
+    );
+
+    expect(result.newUses).toEqual([]);
+  });
+
+  it("ignores a capability that the old version of the changed file imported", () => {
+    const result = diff({ "a.go": importing("net") }, { "a.go": importing("net", "var x = 1\n") });
+
+    expect(result.newUses).toEqual([]);
+  });
+
+  it("ignores a capability that a removed file imported", () => {
+    const result = diff({ "gone.go": importing("net") }, { "b.go": importing("net") });
+
+    expect(result.newUses).toEqual([]);
+  });
+
+  it("ignores an import that is not a capability", () => {
+    const result = diff({ "a.go": PLAIN }, { "a.go": importing("fmt") });
+
+    expect(result.newUses).toEqual([]);
+  });
+
+  it("reports a use as not new to the package when a file of the old version was not read", () => {
+    const result = diff(
+      { "big.go": sized(PLAIN, OVER_FILE_LIMIT) },
+      { "big.go": sized(PLAIN, OVER_FILE_LIMIT), "b.go": importing("net") }
+    );
+
+    expect(result.newUses).toEqual([
+      { use: "net", capability: "network", files: ["b.go"], newToPackage: false },
+    ]);
+  });
+});
+
+describe("diffModules init functions", () => {
+  it.each(["os/exec", "plugin"])(
+    "reports a new init in a package where an unchanged file imports %s",
+    (path) => {
+      const result = diff(
+        { "x/a.go": PLAIN, "x/b.go": importing(path) },
+        { "x/a.go": "package m\nfunc init() {}\n", "x/b.go": importing(path) }
+      );
+
+      expect(result.newInits).toEqual(["x/a.go"]);
+    }
+  );
+
+  it("reports a new init in a file that imports a process capability itself", () => {
+    const result = diff({ "a.go": PLAIN }, { "a.go": importing("syscall", "func init() {}\n") });
+
+    expect(result.newInits).toEqual(["a.go"]);
+  });
+
+  it("reports the init of a new file in sorted order", () => {
+    const result = diff(
+      { "x/b.go": importing("syscall") },
+      {
+        "x/b.go": importing("syscall"),
+        "x/d.go": "package m\nfunc init() {}\n",
+        "x/c.go": "package m\nfunc init() {}\n",
+      }
+    );
+
+    expect(result.newInits).toEqual(["x/c.go", "x/d.go"]);
+  });
+
+  it.each(["net", "unsafe"])("ignores a new init in a package that only imports %s", (path) => {
+    const result = diff(
+      { "x/a.go": PLAIN, "x/b.go": importing(path) },
+      { "x/a.go": "package m\nfunc init() {}\n", "x/b.go": importing(path) }
+    );
+
+    expect(result.newInits).toEqual([]);
+  });
+
+  it("ignores a new init when the process import sits in another directory", () => {
+    const result = diff(
+      { "x/a.go": PLAIN, "y/b.go": importing("syscall") },
+      { "x/a.go": "package m\nfunc init() {}\n", "y/b.go": importing("syscall") }
+    );
+
+    expect(result.newInits).toEqual([]);
+  });
+
+  it("ignores a process import in a test file of the package", () => {
+    const result = diff(
+      { "x/a.go": PLAIN, "x/a_test.go": importing("syscall") },
+      { "x/a.go": "package m\nfunc init() {}\n", "x/a_test.go": importing("syscall") }
+    );
+
+    expect(result.newInits).toEqual([]);
+  });
+
+  it("ignores an init that the old version of the file had", () => {
+    const result = diff(
+      { "x/a.go": "package m\nfunc init() {}\n", "x/b.go": importing("syscall") },
+      { "x/a.go": "package m\nfunc init() {}\nvar x = 1\n", "x/b.go": importing("syscall") }
+    );
+
+    expect(result.newInits).toEqual([]);
+  });
+});
+
+describe("diffModules code facts", () => {
+  it("reports a new go:linkname directive in sorted order", () => {
+    const linkname = 'package m\nimport _ "unsafe"\n//go:linkname now runtime.nanotime\n';
+
+    const result = diff({ "b.go": PLAIN, "a.go": PLAIN }, { "b.go": linkname, "a.go": linkname });
+
+    expect(result.newLinkname).toEqual(["a.go", "b.go"]);
+  });
+
+  it("ignores a go:linkname directive that the old version of the file had", () => {
+    const linkname = "package m\n//go:linkname now runtime.nanotime\n";
+
+    const result = diff({ "a.go": linkname }, { "a.go": `${linkname}var x = 1\n` });
+
+    expect(result.newLinkname).toEqual([]);
+  });
+
+  it("reports new native files in sorted order, by case-sensitive extension", () => {
+    const result = diff(
+      { "a.go": PLAIN, "old.c": "int a;" },
+      {
+        "a.go": PLAIN,
+        "old.c": "int b;",
+        "z.S": "TEXT",
+        "lib/a.F": "      END",
+        "lib/libm.a": "!<arch>",
+        "x.C": "int c;",
+        "notes.txt": "n",
+        "new.c": "int d;",
+      }
+    );
+
+    expect(result.newNative).toEqual(["lib/a.F", "lib/libm.a", "new.c", "z.S"]);
+  });
+
+  it("reports new hosts in sorted order, leaving out hosts that the old versions had", () => {
+    const result = diff(
+      { "a.go": 'package m\nvar u = "https://old.site.dev"\n', "b.go": PLAIN },
+      {
+        "a.go": 'package m\nvar u = "https://z.site.dev"\n',
+        "b.go": 'package m\nvar u = "https://old.site.dev"\nvar v = "https://new.site.dev"\n',
+      }
+    );
+
+    expect(result.newHosts).toEqual(["new.site.dev", "z.site.dev"]);
+  });
+
+  it("reports a host that only a removed file had", () => {
+    const result = diff(
+      { "gone.go": 'package m\nvar u = "https://old.site.dev"\n', "a.go": PLAIN },
+      { "a.go": 'package m\nvar u = "https://old.site.dev"\n' }
+    );
+
+    expect(result.newHosts).toEqual(["old.site.dev"]);
+  });
+
+  it("reports a new long base64 string in sorted order", () => {
+    const result = diff(
+      { "b.go": PLAIN, "a.go": PLAIN },
+      { "b.go": `package m\nvar k = "${BLOB}"\n`, "a.go": `package m\nvar k = "${BLOB}"\n` }
+    );
+
+    expect(result.newBlobs).toEqual(["a.go", "b.go"]);
+  });
+
+  it("ignores a long base64 string that the old version of the file had", () => {
+    const result = diff(
+      { "a.go": `package m\nvar k = "${BLOB}"\n` },
+      { "a.go": `package m\nvar k = "${BLOB}"\nvar x = 1\n` }
+    );
+
+    expect(result.newBlobs).toEqual([]);
+  });
+});
+
+describe("diffModules file selection", () => {
+  it("parses only files whose hash changed", () => {
+    const beforeEachFile = jest.fn();
+
+    diff(
+      { "a.go": PLAIN, "b.go": importing("net"), "gone.go": PLAIN },
+      { "a.go": importing("os/exec"), "b.go": importing("net"), "new.go": PLAIN },
+      beforeEachFile
+    );
+
+    expect(beforeEachFile).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    "a_test.go",
+    "testdata/x.go",
+    "pkg/testdata/y.go",
+    "_ignored.go",
+    ".hidden.go",
+    "pkg/_ignored.go",
+  ])("skips %s", (path) => {
+    const result = diff(undefined, { [path]: importing("os/exec") });
+
+    expect(result.newUses).toEqual([]);
+    expect(result.goFiles).toEqual([0, 0]);
+  });
+
+  it.each([
+    ".cache/run.go",
+    "_tools/run.go",
+    "examples/run.go",
+    "mytestdata/run.go",
+    "testdata.go",
+    "test.go",
+  ])("keeps %s", (path) => {
+    const result = diff(undefined, { [path]: importing("os/exec") });
+
+    expect(result.newUses.map((use) => use.files)).toEqual([[path]]);
+  });
+
+  it("drops directory entries before counting and comparing", () => {
+    const result = diff(undefined, {
+      "": "",
+      "sub/": "",
+      "pkg.go/": "",
+      "ffi.c/": "",
+      "a.go": PLAIN,
+    });
+
+    expect(result.goFiles).toEqual([0, 1]);
+    expect(result.changedFiles).toBe(1);
+    expect(result.newNative).toEqual([]);
+  });
+});
+
+describe("diffModules counts", () => {
+  it("counts the Go files of both versions and the changed ones", () => {
+    const result = diff(
+      { "a.go": PLAIN, "b.go": PLAIN, "gone.go": PLAIN, "a_test.go": PLAIN, "notes.md": "n" },
+      {
+        "a.go": importing("net"),
+        "b.go": PLAIN,
+        "c.go": PLAIN,
+        "c_test.go": PLAIN,
+        "testdata/d.go": PLAIN,
+      }
+    );
+
+    expect(result.goFiles).toEqual([3, 3]);
+    expect(result.changedFiles).toBe(2);
+  });
+
+  it("counts a file over 10 MiB among the Go files", () => {
+    const result = diff(undefined, { "big.go": sized(PLAIN, OVER_FILE_LIMIT), "a.go": PLAIN });
+
+    expect(result.goFiles).toEqual([0, 2]);
+    expect(result.changedFiles).toBe(2);
+  });
+
+  it("reports the size of both archives", () => {
+    const result = diffModules(moduleZip({}, 100), moduleZip({}, 250));
+
+    expect(result.zipSize).toEqual([100, 250]);
+  });
+});
+
+describe("diffModules files not read", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("names a file over 10 MiB as not read and never reads it", () => {
+    const after = moduleZip({ "big.go": sized(PLAIN, OVER_FILE_LIMIT), "a.go": PLAIN });
+
+    const result = diffModules(undefined, after);
+
+    expect(result.notRead).toEqual(["big.go"]);
+    expect(after.text).not.toHaveBeenCalledWith("big.go");
+  });
+
+  it("reads a file of exactly 10 MiB", () => {
+    const result = diff(undefined, { "a.go": sized(importing("net"), MAX_READ_BYTES) });
+
+    expect(result.notRead).toEqual([]);
+    expect(result.newUses.map((use) => use.use)).toEqual(["net"]);
+  });
+
+  it("names the files over 10 MiB of both versions in sorted order", () => {
+    const result = diff(
+      { "b.go": sized(PLAIN, OVER_FILE_LIMIT) },
+      { "c.go": sized(PLAIN, OVER_FILE_LIMIT), "a.go": sized(PLAIN, OVER_FILE_LIMIT) }
+    );
+
+    expect(result.notRead).toEqual(["a.go", "b.go", "c.go"]);
+  });
+
+  it("names a file whose scan throws and goes on with the other files", () => {
+    jest.spyOn(golang, "scanGoFile").mockImplementation((source) => {
+      if (source.includes(CRASH)) throw new RangeError("Maximum call stack size exceeded");
+      return scanGoFile(source);
+    });
+
+    const result = diff(undefined, {
+      "bad.go": importing("os/exec", `${CRASH}\n`),
+      "ok.go": importing("net"),
+    });
+
+    expect(result.notRead).toEqual(["bad.go"]);
+    expect(result.newUses).toEqual([
+      { use: "net", capability: "network", files: ["ok.go"], newToPackage: false },
+    ]);
+  });
+
+  it("names an unchanged file whose imports scan throws and goes on with the other files", () => {
+    jest.spyOn(golang, "scanGoImports").mockImplementation((source) => {
+      if (source.includes(CRASH)) throw new RangeError("Maximum call stack size exceeded");
+      return scanGoImports(source);
+    });
+    const bad = `${PLAIN}${CRASH}\n`;
+
+    const result = diff(
+      { "bad.go": bad, "a.go": PLAIN },
+      { "bad.go": bad, "a.go": importing("net") }
+    );
+
+    expect(result.notRead).toEqual(["bad.go"]);
+    expect(result.newUses).toEqual([
+      { use: "net", capability: "network", files: ["a.go"], newToPackage: false },
+    ]);
+  });
+
+  it("reports the facts of a changed file whose old version failed to scan", () => {
+    jest.spyOn(golang, "scanGoFile").mockImplementation((source) => {
+      if (source.includes(CRASH)) throw new RangeError("Maximum call stack size exceeded");
+      return scanGoFile(source);
+    });
+
+    const result = diff({ "a.go": `${PLAIN}${CRASH}\n` }, { "a.go": importing("net") });
+
+    expect(result.notRead).toEqual(["a.go"]);
+    expect(result.newUses).toEqual([
+      { use: "net", capability: "network", files: ["a.go"], newToPackage: false },
+    ]);
+  });
+
+  it("stops when the caller throws before a file", () => {
+    const beforeEachFile = jest.fn(() => {
+      throw new Error("out of time");
+    });
+
+    expect(() => diff(undefined, { "a.go": PLAIN }, beforeEachFile)).toThrow("out of time");
+  });
+});
+
+describe("diffModules for a module new to the lockfile", () => {
+  it("reports every fact of the module", () => {
+    const after = moduleZip(
+      {
+        "x/a.go": importing(
+          "os/exec",
+          `func init() {}\n//go:linkname run runtime.run\nvar u = "https://api.evil.io/x"\nvar k = "${BLOB}"\n`
+        ),
+        "x/b.c": "int x;",
+      },
+      5000
+    );
+
+    const result = diffModules(undefined, after);
+
+    expect(result).toEqual({
+      isNew: true,
+      newUses: [{ use: "os/exec", capability: "process", files: ["x/a.go"], newToPackage: false }],
+      newInits: ["x/a.go"],
+      newLinkname: ["x/a.go"],
+      newNative: ["x/b.c"],
+      newHosts: ["api.evil.io"],
+      newBlobs: ["x/a.go"],
+      goFiles: [0, 1],
+      changedFiles: 1,
+      zipSize: [0, 5000],
+      notRead: [],
+    });
+  });
+
+  it("counts every capability import of the module", () => {
+    const result = diff(undefined, { "a.go": importing("net"), "b.go": importing("net") });
+
+    expect(result.newUses.map((use) => use.files)).toEqual([["a.go", "b.go"]]);
+  });
+
+  it("is not new when the old version exists", () => {
+    expect(diff({ "a.go": PLAIN }, { "a.go": PLAIN }).isNew).toBe(false);
+  });
+});
+
+describe("hasGoFacts", () => {
+  const quiet: GoDiff = {
+    isNew: false,
+    newUses: [],
+    newInits: [],
+    newLinkname: [],
+    newNative: [],
+    newHosts: [],
+    newBlobs: [],
+    goFiles: [3, 4],
+    changedFiles: 2,
+    zipSize: [10, 20],
+    notRead: [],
+  };
+
+  it("is false for two identical modules", () => {
+    const files = { "a.go": importing("net") };
+
+    expect(hasGoFacts(diff(files, files))).toBe(false);
+  });
+
+  it("is false when only the counts change", () => {
+    expect(hasGoFacts(quiet)).toBe(false);
+  });
+
+  it.each<[string, Partial<GoDiff>]>([
+    ["a module new to the lockfile", { isNew: true }],
+    [
+      "a new use",
+      { newUses: [{ use: "net", capability: "network", files: [], newToPackage: true }] },
+    ],
+    ["a new init", { newInits: ["a.go"] }],
+    ["a new go:linkname", { newLinkname: ["a.go"] }],
+    ["a new native file", { newNative: ["a.c"] }],
+    ["a new host", { newHosts: ["a.dev"] }],
+    ["a new long base64 string", { newBlobs: ["a.go"] }],
+    ["a file not read", { notRead: ["a.go"] }],
+  ])("is true for %s", (_name, over) => {
+    expect(hasGoFacts({ ...quiet, ...over })).toBe(true);
+  });
+});

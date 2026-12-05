@@ -128,7 +128,8 @@ async function describeChange(
  * requesting them. A change with `hashConflict` gets that as its reason, without a download. So
  * does a change whose path or version, new or previous, `assertProxyRequest` rejects. Once the time
  * limit shared with the Python and npm diffs has passed, the module in progress and each later
- * public module get the time limit as their reason. Returns markdown for the check details, or
+ * public module get the time limit as their reason. Names each module that has nothing to report
+ * once, however many of its versions have none. Returns markdown for the check details, or
  * undefined when the list is empty. Never throws: a module that can't be checked gets its reason
  * instead.
  */
@@ -143,7 +144,7 @@ export async function describeGoDiffs(
   const possiblyPrivate = inScope.filter((change) => change.public !== true);
 
   const sections: string[] = [];
-  const withoutFacts: string[] = [];
+  const withoutFacts = new Set<string>();
   for (const change of publicChanges) {
     const heading =
       `### ${code(change.path)} ` +
@@ -156,7 +157,7 @@ export async function describeGoDiffs(
       checkTime();
       const diff = await describeChange(change, options.fetchFn, checkTime);
       if (!hasGoFacts(diff)) {
-        withoutFacts.push(change.path);
+        withoutFacts.add(change.path);
         continue;
       }
       body = renderDiff(diff);
@@ -167,11 +168,11 @@ export async function describeGoDiffs(
   }
 
   const parts = [...sections];
-  if (withoutFacts.length > 0) {
+  if (withoutFacts.size > 0) {
     const noun = sections.length > 0 ? ["more module", "more modules"] : ["module", "modules"];
     parts.push(
-      `${plural(withoutFacts.length, noun[0], noun[1])} changed with nothing to report: ` +
-        `${listed(withoutFacts, MAX_NAMES)}.`
+      `${plural(withoutFacts.size, noun[0], noun[1])} changed with nothing to report: ` +
+        `${listed([...withoutFacts], MAX_NAMES)}.`
     );
   }
   if (possiblyPrivate.length > 0) {

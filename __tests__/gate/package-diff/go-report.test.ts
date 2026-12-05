@@ -430,6 +430,30 @@ describe("describeGoDiffs", () => {
     );
   });
 
+  it("names a module with two new versions once and counts it once when both have nothing to report", async () => {
+    const [before, second] = quietUpgrade("a.io/x");
+    const third = release("a.io/x", "v1.2.0", { "a.go": `${PLAIN}// v3\n` });
+    const [beforeY, afterY] = quietUpgrade("a.io/y");
+    const fetchFn = fakeProxy([before, second, third, beforeY, afterY]);
+
+    const report = await describeGoDiffs(
+      [bump(before, second), bump(before, third), bump(beforeY, afterY)],
+      { fetchFn }
+    );
+
+    expect(report).toContain("\n\n2 modules changed with nothing to report: `a.io/x`, `a.io/y`.");
+  });
+
+  it("says one module changed with nothing to report when its two new versions have none", async () => {
+    const [before, second] = quietUpgrade("a.io/x");
+    const third = release("a.io/x", "v1.2.0", { "a.go": `${PLAIN}// v3\n` });
+    const fetchFn = fakeProxy([before, second, third]);
+
+    const report = await describeGoDiffs([bump(before, second), bump(before, third)], { fetchFn });
+
+    expect(report?.endsWith("\n\n1 module changed with nothing to report: `a.io/x`.")).toBe(true);
+  });
+
   it("names at most ten modules with nothing to report", async () => {
     const paths = Array.from({ length: 12 }, (_, index) => `a.io/p${index}`);
     const upgrades = paths.map(quietUpgrade);

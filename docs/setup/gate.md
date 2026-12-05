@@ -105,7 +105,7 @@ A policy file with an error leaves the repository in the gate with no family. Ap
 
 ### Package diff
 
-For a Dependabot pull request that updates pip, uv or npm packages, the gate adds a package diff to the details of the `Bouncer` result. The diff is a report: it doesn't change the decision. The details hold one section for each ecosystem.
+For a Dependabot pull request that updates pip, uv or npm packages, or Go modules, the gate adds a package diff to the details of the `Bouncer` result. The diff is a report: it doesn't change the decision. The details hold one section for each ecosystem.
 
 For each pip or uv package, the gate downloads the wheel of the previous and of the new version from PyPI and compares them:
 
@@ -138,7 +138,30 @@ The gate reads the tarballs as data and runs no package code. It parses `.js`, `
 
 The gate checks only the packages that the lockfile resolves from `https://registry.npmjs.org/`. It lists any other package as not checked and sends nothing about it to the registry, so the name of a private package doesn't leave the repository. When the base lockfile resolved the previous version from another registry, the gate doesn't download that version and reports the move.
 
-The npm diff covers at most 30 packages per pull request and reports the rest as not checked. It shares the five-minute limit with the Python diff. The gate doesn't read a tarball over 50 MiB, a script over 2 MiB, or a tarball with more than 20,000 entries or more than 100 MiB of files. The diff names each script whose uses it couldn't check because the script was too large to read. It also names each script of the new version that doesn't fully parse, except a script that failed to parse in the previous version too.
+The npm diff covers at most 30 packages per pull request and reports the rest as not checked. It shares the five-minute limit with the Python and Go diffs. The gate doesn't read a tarball over 50 MiB, a script over 2 MiB, or a tarball with more than 20,000 entries or more than 100 MiB of files. The diff names each script whose uses it couldn't check because the script was too large to read. It also names each script of the new version that doesn't fully parse, except a script that failed to parse in the previous version too.
+
+For a Dependabot pull request that updates Go modules, the gate reads `go.sum` at the base and at the head of the pull request through the GitHub API. It checks each module that a `go.sum` adds or moves to another version, not only the modules that Dependabot names. A module with no zip line in the base `go.sum` is new, as is every module of a `go.sum` that doesn't exist at the base. The diff lists every fact of a new module and always gives it a heading. For any other change, the diff compares the new version with the highest version that the base `go.sum` lists for the module. A version that the base `go.sum` lists is not a change, even when the head `go.sum` also lists a newer one. A pull request that changes `go.sum` files in several directories is read file by file, and a module that changes in more than one is checked once.
+
+The gate reads at most 10 changed `go.sum` files per pull request, in path order. If a `go.sum` can't be read, or is over the limit of 10, the gate checks no module for that file. The job log names each such file and says why.
+
+The gate downloads only modules that it knows are public. A module is public when its path starts with `github.com` and the GitHub API reports that the repository named by the next two path elements is public, or when its path starts with `golang.org`, `google.golang.org`, `cloud.google.com`, `k8s.io`, `sigs.k8s.io`, `go.opentelemetry.io`, `go.uber.org`, `go.mongodb.org`, `go.yaml.in`, `gopkg.in` or `go.etcd.io`. The gate asks the API once for each repository. A repository that is private, missing or unreadable, or whose lookup fails, counts as private. The diff lists every module that isn't public as `Not checked, possibly private` and sends nothing about it to the module proxy, so the path of a private module doesn't leave the repository.
+
+For each public module, the gate downloads the zip of the previous and of the new version from `proxy.golang.org` and compares them:
+
+- **New capability uses**. A use is an import of a package that runs commands, loads code, reaches the network, or uses unsafe memory or native code: `os/exec`, `syscall` and the `unix`, `windows`, `plan9` and `execabs` packages of `golang.org/x/sys` (process), `plugin` (dynamic code), `unsafe` (unsafe memory), `C` (native code), and `net`, `net/http`, `net/rpc`, `net/smtp` and `crypto/tls` (network). A file that imports `os` and uses the name `StartProcess` also makes a process use. The diff lists the files that make a use in the new version but not in the previous one, and marks a use that is new to the module. A use counts as new to the module only when the gate read every Go file of the previous version.
+- **Startup code**. A new `init()` function, which Go runs on import, in a package where a file makes a process, dynamic code or native code use.
+- **Linker directives**. A new `//go:linkname` directive, which binds a name to a symbol in another package.
+- **Native code**. New C, C++, assembly, Fortran, SWIG and prebuilt library files that Go builds or links, such as `.c`, `.s`, `.syso` and `.so`. A file in a `testdata` directory doesn't count, unless a file of the module imports that directory.
+- **New network hosts**. Hosts of `http` and `https` URLs in the string literals of the code. Hosts that are reserved for examples and tests, such as `localhost`, `example.com` and names that end in `.test`, don't count.
+- **Long base64 strings**. A new string literal that holds a run of 200 or more base64 characters.
+
+The diff also gives the number of Go files and the zip size of each version.
+
+The gate reads the zips as data and runs no module code and no `go` command. It reads one zip entry at a time in memory and writes nothing to disk. It checks each zip against the `h1:` hash in `go.sum` and reports a zip that doesn't match as not checked. It follows at most one redirect from the module proxy, and only to `storage.googleapis.com`. The gate doesn't read a zip over 100 MiB, or a zip with more than 100,000 entries or more than 500 MiB of uncompressed files, and it doesn't parse a Go file over 10 MiB. The diff names each file whose facts it couldn't check.
+
+The gate skips `.go` files that end in `_test.go` or whose names start with `_` or `.`, and files in `testdata` directories that no build file imports. The Go parser can fail on valid code. The gate doesn't report a parse error as a fact, and it still finds the imports and the `init()` functions of a file that doesn't fully parse.
+
+The Go diff covers at most 50 public modules per pull request and reports the rest as not checked. It shares the five-minute limit with the Python and npm diffs.
 
 The gate builds the diff after it posts a new result, so the diff never delays the result. A later run that finds no change builds the diff only when the result has none yet, for example because adding it failed. If the diff fails, the gate logs a warning and leaves the result as it is.
 

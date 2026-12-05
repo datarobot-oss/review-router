@@ -42,16 +42,29 @@ function notFound(): Error {
 
 /**
  * A fake Octokit whose `repos.getContent` serves raw lockfiles by `ref:path`, a 404 for a missing
- * one, and the error for a value that is one.
+ * one, and the error for a value that is one. Its `repos.get` answers `private` by `owner/repo`,
+ * and a 404 for a repository that isn't listed.
  */
-function fakeOctokit(lockfiles: Record<string, string | Error> = {}) {
+function fakeOctokit(
+  lockfiles: Record<string, string | Error> = {},
+  repositories: Record<string, boolean> = {}
+) {
   const getContent = jest.fn(async (params: { path: string; ref: string }) => {
     const content = lockfiles[`${params.ref}:${params.path}`];
     if (content === undefined) throw notFound();
     if (content instanceof Error) throw content;
     return { data: content };
   });
-  return { octokit: { rest: { repos: { getContent } } } as unknown as Octokit, getContent };
+  const get = jest.fn(async (params: { owner: string; repo: string }) => {
+    const isPrivate = repositories[`${params.owner}/${params.repo}`];
+    if (isPrivate === undefined) throw notFound();
+    return { data: { private: isPrivate } };
+  });
+  return {
+    octokit: { rest: { repos: { getContent, get } } } as unknown as Octokit,
+    getContent,
+    get,
+  };
 }
 
 /** A registry with no packages, so a report names the packages the diff tried to check. */
@@ -62,6 +75,17 @@ const emptyRegistry = () =>
     json: async () => ({}),
     arrayBuffer: async () => new ArrayBuffer(0),
   }));
+
+const HASH = `h1:${"A".repeat(43)}=`;
+
+const goDep = (name: string, previous: string, version: string) =>
+  dep(name, previous, version, "go_modules");
+
+/** The `go.sum` of modules, each with a zip line and a `/go.mod` line. */
+const goSum = (...modules: [path: string, version: string][]) =>
+  modules
+    .map(([path, version]) => `${path} ${version} ${HASH}\n${path} ${version}/go.mod ${HASH}\n`)
+    .join("");
 
 const pull = (files: string[]) => ({ baseSha: "base1", headSha: "head1", files });
 
@@ -537,6 +561,257 @@ describe("describeDependencyDiffs", () => {
 
     expect(report?.match(/^## .*$/gm)).toEqual(["## Package diff", "## npm package diff"]);
     expect(report).toContain("\n\n## npm package diff\n");
+  });
+
+  it("joins the Python, npm and Go sections with a blank line", async () => {
+    const { octokit } = fakeOctokit({
+      "base1:go.sum": goSum(["golang.org/x/net", "v0.1.0"]),
+      "head1:go.sum": goSum(["golang.org/x/net", "v0.2.0"]),
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [
+        dep("pypdf", "1.0", "1.1", "pip"),
+        dep("a", "1.0.0", "1.1.0"),
+        goDep("golang.org/x/net", "v0.1.0", "v0.2.0"),
+      ],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(report?.match(/^## .*$/gm)).toEqual([
+      "## Package diff",
+      "## npm package diff",
+      "## Go module diff",
+    ]);
+    expect(report).toContain("\n\n## Go module diff\n");
+  });
+
+  it("reads every changed go.sum at base and head", async () => {
+    const { octokit, getContent } = fakeOctokit({
+      "base1:go.sum": goSum(["golang.org/x/net", "v0.1.0"]),
+      "head1:go.sum": goSum(["golang.org/x/net", "v0.2.0"]),
+      "base1:tools/go.sum": goSum(["golang.org/x/text", "v0.3.0"]),
+      "head1:tools/go.sum": goSum(["golang.org/x/text", "v0.4.0"]),
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["tools/go.sum", "go.sum", "main.go"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(getContent.mock.calls.map(([params]) => [params.path, params.ref])).toEqual([
+      ["go.sum", "base1"],
+      ["go.sum", "head1"],
+      ["tools/go.sum", "base1"],
+      ["tools/go.sum", "head1"],
+    ]);
+    expect(getContent.mock.calls[0][0]).toMatchObject({
+      owner: "o",
+      repo: "r",
+      mediaType: { format: "raw" },
+    });
+    expect(headings(report)).toEqual([
+      "### `golang.org/x/net` v0.1.0 → v0.2.0",
+      "### `golang.org/x/text` v0.3.0 → v0.4.0",
+    ]);
+  });
+
+  it("checks a module that changes in two go.sum files once", async () => {
+    const base = goSum(["golang.org/x/net", "v0.1.0"]);
+    const head = goSum(["golang.org/x/net", "v0.2.0"]);
+    const { octokit } = fakeOctokit({
+      "base1:go.sum": base,
+      "head1:go.sum": head,
+      "base1:tools/go.sum": base,
+      "head1:tools/go.sum": head,
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum", "tools/go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(headings(report)).toEqual(["### `golang.org/x/net` v0.1.0 → v0.2.0"]);
+  });
+
+  it("reads a go.sum missing at base as empty", async () => {
+    const { octokit } = fakeOctokit({
+      "head1:go.sum": goSum(["golang.org/x/net", "v0.2.0"]),
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(headings(report)).toEqual(["### `golang.org/x/net` v0.2.0, new"]);
+  });
+
+  it("leaves out Go when no dependency is go_modules", async () => {
+    const { octokit, getContent } = fakeOctokit();
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum", "requirements.txt"]),
+      [dep("pypdf", "1.0", "1.1", "pip")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(report).toContain("## Package diff");
+    expect(report).not.toContain("## Go module diff");
+    expect(getContent).not.toHaveBeenCalled();
+  });
+
+  it("logs a go.sum it can't read and checks nothing for it", async () => {
+    const fetchFn = emptyRegistry();
+    const { octokit } = fakeOctokit({
+      "base1:go.sum": goSum(["golang.org/x/net", "v0.1.0"]),
+      "head1:go.sum": Object.assign(new Error("Server Error"), { status: 500 }),
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn }
+    );
+
+    expect(report).toBeUndefined();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(jest.mocked(core.info).mock.calls).toEqual([
+      ['Package diff: "go.sum" not used (unreadable (HTTP 500)).'],
+    ]);
+  });
+
+  it.each([
+    ["a head that is gone", {}, "unreadable (HTTP 404)"],
+    [
+      "a head that fails without a status",
+      { "head1:go.sum": new Error("socket hang up") },
+      "unreadable",
+    ],
+  ])("logs the reason for %s", async (_case, files, reason) => {
+    const { octokit } = fakeOctokit({ "base1:go.sum": "", ...files });
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(jest.mocked(core.info).mock.calls).toEqual([
+      [`Package diff: "go.sum" not used (${reason}).`],
+    ]);
+  });
+
+  it("keeps a crafted go.sum path on one log line", async () => {
+    const path = "x\n::error::forged/go.sum";
+    const { octokit } = fakeOctokit({ [`base1:${path}`]: "" });
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull([path]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    const [line] = jest.mocked(core.info).mock.calls[0];
+    expect(line).not.toContain("\n");
+  });
+
+  it("reads at most ten go.sum files, in path order, and logs the rest", async () => {
+    const paths = Array.from(
+      { length: 12 },
+      (_, index) => `d${String(index).padStart(2, "0")}/go.sum`
+    );
+    const { octokit, getContent } = fakeOctokit(
+      Object.fromEntries(
+        paths.flatMap((path) => [
+          [`base1:${path}`, ""],
+          [`head1:${path}`, goSum(["golang.org/x/net", "v0.1.0"])],
+        ])
+      )
+    );
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull([...paths].reverse()),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect([...new Set(getContent.mock.calls.map(([params]) => params.path))]).toEqual(
+      paths.slice(0, 10)
+    );
+    expect(headings(report)).toEqual(["### `golang.org/x/net` v0.1.0, new"]);
+    expect(jest.mocked(core.info).mock.calls).toEqual([
+      ['Package diff: "d10/go.sum" not used (over the limit of 10 go.sum files).'],
+      ['Package diff: "d11/go.sum" not used (over the limit of 10 go.sum files).'],
+    ]);
+  });
+
+  it("sends only modules on public repositories and trusted hosts to the proxy", async () => {
+    const fetchFn = emptyRegistry();
+    const { octokit } = fakeOctokit(
+      {
+        "base1:go.sum": goSum(
+          ["github.com/google/uuid", "v1.5.0"],
+          ["github.com/corp/secret", "v1.0.0"],
+          ["go.corp.io/x", "v1.0.0"]
+        ),
+        "head1:go.sum": goSum(
+          ["github.com/google/uuid", "v1.6.0"],
+          ["github.com/corp/secret", "v1.1.0"],
+          ["go.corp.io/x", "v1.1.0"]
+        ),
+      },
+      { "google/uuid": false, "corp/secret": true }
+    );
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("github.com/google/uuid", "v1.5.0", "v1.6.0")],
+      { fetchFn }
+    );
+
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
+      "https://proxy.golang.org/github.com/google/uuid/@v/v1.5.0.zip",
+      "https://proxy.golang.org/github.com/google/uuid/@v/v1.6.0.zip",
+    ]);
+    expect(headings(report)).toEqual(["### `github.com/google/uuid` v1.5.0 → v1.6.0"]);
+    expect(report).toContain(
+      "Not checked, possibly private: `github.com/corp/secret`, `go.corp.io/x`."
+    );
   });
 
   it("returns nothing when neither ecosystem has a package to check", async () => {

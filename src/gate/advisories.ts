@@ -4,7 +4,7 @@ import { code, listed } from "./package-diff/format";
 
 const OSV_URL = "https://api.osv.dev/v1/querybatch";
 const TIMEOUT_MS = 10_000;
-const MAX_QUERIES = 30;
+const MAX_QUERIES = 100;
 const MAX_NAMES = 10;
 const MALICIOUS_PREFIX = "MAL-";
 const GO_ECOSYSTEM = "go_modules";
@@ -68,7 +68,7 @@ function readIds(body: unknown, expected: number): string[][] | undefined {
 
 /**
  * Returns copies of the dependencies with `advisories` set to the OSV advisory IDs of the new
- * version, an empty list when OSV lists none. Asks OSV once, for at most the first 30 bumps of
+ * version, an empty list when OSV lists none. Asks OSV once, for at most the first 100 bumps of
  * pip, uv, npm and Go with a new version that it may send. Sends a Go module only when
  * `publicGoModules` names its path. A bump that isn't asked about, and every bump after a failed Go lookup or a failed request,
  * keeps `advisories` unset. An answer with an ID that isn't an OSV ID counts as a failed request. Doesn't modify `dependencies` and never throws.

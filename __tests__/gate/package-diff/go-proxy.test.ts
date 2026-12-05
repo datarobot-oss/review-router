@@ -25,6 +25,23 @@ function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
   });
 }
 
+/** A stream of `total` zero bytes that hands out one shared 1 MiB chunk per pull. */
+function zeroStream(total: number): ReadableStream<Uint8Array> {
+  const chunk = new Uint8Array(1024 * 1024);
+  let sent = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent >= total) {
+        controller.close();
+        return;
+      }
+      const size = Math.min(chunk.length, total - sent);
+      controller.enqueue(size === chunk.length ? chunk : chunk.subarray(0, size));
+      sent += size;
+    },
+  });
+}
+
 function reply(
   status: number,
   options: { location?: string; contentLength?: number; body?: Buffer } = {}
@@ -277,8 +294,10 @@ describe("fetchModuleZip", () => {
   });
 
   it("returns a zip of exactly 100 MiB", async () => {
-    const body = Buffer.alloc(MAX_BYTES);
-    const fetchFn = fakeFetch(reply(200, { contentLength: MAX_BYTES, body }));
+    const fetchFn = fakeFetch({
+      ...reply(200, { contentLength: MAX_BYTES }),
+      body: zeroStream(MAX_BYTES),
+    });
 
     const bytes = await fetchModuleZip("golang.org/x/net", "v1.0.0", fetchFn);
 
@@ -329,8 +348,9 @@ describe("fetchModuleZip", () => {
   it("reads a response without a body stream and checks its size", async () => {
     const small = fakeFetch({ ...reply(200, { body: ZIP }), body: undefined });
     const large = fakeFetch({
-      ...reply(200, { body: Buffer.alloc(MAX_BYTES + 1) }),
+      ...reply(200),
       body: undefined,
+      arrayBuffer: async () => new ArrayBuffer(MAX_BYTES + 1),
     });
 
     const bytes = await fetchModuleZip("golang.org/x/net", "v1.0.0", small);

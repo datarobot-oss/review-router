@@ -1,11 +1,17 @@
 import {
   byteSize,
   code,
+  heading,
+  hostsLine,
+  moreNotChecked,
+  nativeLine,
   notChecked,
+  nothingToReport,
   plain,
   resetPackageDiffClock,
   startClock,
   startTimer,
+  tooLargeToRead,
 } from "../../../src/gate/package-diff/format";
 
 beforeEach(() => resetPackageDiffClock());
@@ -123,5 +129,92 @@ describe("notChecked", () => {
 
   it.each(["", "  "])("gives no reason for an error with the message %j", (message) => {
     expect(notChecked(new Error(message))).toBe("Not checked.");
+  });
+});
+
+describe("heading", () => {
+  const isSemver = (version: string) => /^v\d+\.\d+\.\d+$/.test(version);
+
+  it("gives the name as a code span and both versions for an upgrade", () => {
+    expect(heading("a.io/x", "v1.0.0", "v1.1.0", isSemver)).toBe("### `a.io/x` v1.0.0 → v1.1.0");
+  });
+
+  it("gives the version and the word new when there is no previous version", () => {
+    expect(heading("a.io/x", undefined, "v1.1.0", isSemver)).toBe("### `a.io/x` v1.1.0, new");
+  });
+
+  it("puts a version that isPlain rejects in a code span", () => {
+    expect(heading("a.io/x", "v1.0.0 [x](y)", "latest", isSemver)).toBe(
+      "### `a.io/x` `v1.0.0 [x](y)` → `latest`"
+    );
+  });
+});
+
+describe("moreNotChecked", () => {
+  it("uses the singular for one item", () => {
+    expect(moreNotChecked(1, "package", "packages")).toBe("1 more package was not checked.");
+  });
+
+  it("uses the plural and thousands separators for several", () => {
+    expect(moreNotChecked(1200, "module", "modules")).toBe("1,200 more modules were not checked.");
+  });
+});
+
+describe("nothingToReport", () => {
+  it("names the items without the word more when no section comes first", () => {
+    expect(nothingToReport(["a.io/x", "b.io/y"], false, ["module", "modules"], 10)).toBe(
+      "2 modules changed with nothing to report: `a.io/x`, `b.io/y`."
+    );
+  });
+
+  it("says one item in the singular", () => {
+    expect(nothingToReport(["a"], false, ["package", "packages"], 10)).toBe(
+      "1 package changed with nothing to report: `a`."
+    );
+  });
+
+  it("says more when a section comes first", () => {
+    expect(nothingToReport(["a"], true, ["package", "packages"], 10)).toBe(
+      "1 more package changed with nothing to report: `a`."
+    );
+  });
+
+  it("names at most the limit and counts the rest", () => {
+    expect(nothingToReport(["a", "b", "c"], true, ["package", "packages"], 2)).toBe(
+      "3 more packages changed with nothing to report: `a`, `b` and 1 more."
+    );
+  });
+});
+
+describe("tooLargeToRead", () => {
+  it("says one file in the singular", () => {
+    expect(tooLargeToRead(["a.js"], 3)).toBe(
+      "- 1 file was too large to read, so its uses were not checked: `a.js`."
+    );
+  });
+
+  it("says several files in the plural and names at most the limit", () => {
+    expect(tooLargeToRead(["a.js", "b.js", "c.js"], 2)).toBe(
+      "- 3 files were too large to read, so their uses were not checked: `a.js`, `b.js` and 1 more."
+    );
+  });
+});
+
+describe("hostsLine and nativeLine", () => {
+  it("say new for an upgrade", () => {
+    expect(hostsLine(["a.dev"], false, 10)).toBe("- New network hosts in the code: `a.dev`.");
+    expect(nativeLine(["a.s"], false, 3)).toBe("- New native code: `a.s`.");
+  });
+
+  it("leave out new for a new package or module", () => {
+    expect(hostsLine(["a.dev"], true, 10)).toBe("- Network hosts in the code: `a.dev`.");
+    expect(nativeLine(["a.s"], true, 3)).toBe("- Native code: `a.s`.");
+  });
+
+  it("name at most the limit and count the rest", () => {
+    expect(hostsLine(["a.dev", "b.dev"], false, 1)).toBe(
+      "- New network hosts in the code: `a.dev` and 1 more."
+    );
+    expect(nativeLine(["a.s", "b.s"], false, 1)).toBe("- New native code: `a.s` and 1 more.");
   });
 });

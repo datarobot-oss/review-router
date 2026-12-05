@@ -1,13 +1,15 @@
 import { DependencyFacts } from "../dependabot";
 import { diffSnapshots, PackageDiff, snapshotWheel } from "./diff";
 import {
-  code,
   count,
+  heading,
   listed,
+  moreNotChecked,
   notChecked,
   plural,
   resetPackageDiffClock,
   startClock,
+  tooLargeToRead,
 } from "./format";
 import { FetchFn, fetchWheel } from "./pypi";
 
@@ -34,12 +36,8 @@ interface Bump {
   version: string;
 }
 
-/**
- * A version as it can stand in a line of markdown: as it is when PLAIN_VERSION matches, else a code
- * span.
- */
-function versionText(version: string): string {
-  return PLAIN_VERSION.test(version) ? version : code(version);
+function isPlainVersion(version: string): boolean {
+  return PLAIN_VERSION.test(version);
 }
 
 function bumpsToCheck(dependencies: DependencyFacts[]): Bump[] {
@@ -94,13 +92,7 @@ function renderDiff(diff: PackageDiff): string[] {
   const [filesBefore, filesAfter] = diff.pythonFiles;
   lines.push(`- Python files: ${count(filesBefore)} before, ${count(filesAfter)} after.`);
   const { notRead, notCompared } = diff;
-  if (notRead.length > 0) {
-    const [verb, whose] = notRead.length === 1 ? ["was", "its"] : ["were", "their"];
-    lines.push(
-      `- ${plural(notRead.length, "file", "files")} ${verb} too large to read, so ${whose} ` +
-        `uses were not checked: ${listed(notRead, MAX_FILES)}.`
-    );
-  }
+  if (notRead.length > 0) lines.push(tooLargeToRead(notRead, MAX_FILES));
   if (notCompared.length > 0) {
     const [verb, whose] = notCompared.length === 1 ? ["was", "its"] : ["were", "their"];
     lines.push(
@@ -144,7 +136,7 @@ export async function describePackageDiffs(
 
   const sections: string[] = [];
   for (const bump of bumps.slice(0, MAX_PACKAGES)) {
-    const heading = `### ${code(bump.name)} ${versionText(bump.previous)} → ${versionText(bump.version)}`;
+    const title = heading(bump.name, bump.previous, bump.version, isPlainVersion);
     let body: string[];
     try {
       checkTime();
@@ -152,16 +144,10 @@ export async function describePackageDiffs(
     } catch (error) {
       body = [notChecked(error)];
     }
-    sections.push([heading, "", ...body].join("\n"));
+    sections.push([title, "", ...body].join("\n"));
   }
   const rest = bumps.length - MAX_PACKAGES;
-  if (rest > 0) {
-    sections.push(
-      rest === 1
-        ? "1 more package was not checked."
-        : `${count(rest)} more packages were not checked.`
-    );
-  }
+  if (rest > 0) sections.push(moreNotChecked(rest, "package", "packages"));
 
   return [
     "## Package diff",

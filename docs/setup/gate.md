@@ -111,7 +111,7 @@ For each pip, uv, npm or Go dependency of a Dependabot pull request, the gate as
 - A new version with a malicious package advisory, an ID that starts with `MAL-`, goes to a person whatever the rules say. The check summary names the advisory.
 - A known vulnerability doesn't change the decision. The details of the `Bouncer` result list the advisory IDs of each new version. To block a pull request on a vulnerability, use the [dependency review action](https://github.com/actions/dependency-review-action).
 
-The gate sends one request per pull request, with the name, ecosystem and new version of at most 100 dependencies. It sends a Go module only when the Go diff counts it as public (see [Package diff](#package-diff)). The names of pip, uv and npm packages reach OSV even when they come from a private index or registry. A failed or slow request counts as no advisory: the decision goes on without it, and the details list the dependencies that weren't checked. After 3 failed requests in a row the gate stops asking for the rest of the run, and it never follows a redirect.
+The gate sends one request per pull request, with the name, ecosystem and new version of at most 100 dependencies. A pull request that updates more than 100 dependencies goes to a person. It sends a Go module only when the Go diff counts it as public (see [Package diff](#package-diff)). The names of pip, uv and npm packages reach OSV even when they come from a private index or registry. A failed or slow request counts as no advisory: the decision goes on without it, and the details list the dependencies that weren't checked. After 3 failed requests in a row the gate stops asking for the rest of the run, and it never follows a redirect.
 
 ### Package diff
 

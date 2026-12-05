@@ -289,6 +289,18 @@ describe("evaluateDependencies with the defaults", () => {
     expect(failed(result)).toBe("`evil`: OSV lists 1.0.1 as malicious (MAL-2025-1).");
   });
 
+  it("sends a pull request with more dependencies than the OSV check covers to a person", () => {
+    const many = Array.from({ length: 101 }, (_, i) => dep({ name: `p${i}` }));
+
+    const result = verdict(many);
+
+    expect(result.ok).toBe(false);
+    expect(failed(result)).toBe(
+      "It updates 101 dependencies, more than the 100 that the OSV check covers."
+    );
+    expect(verdict(many.slice(0, 100)).ok).toBe(true);
+  });
+
   it("passes a version with known vulnerabilities only", () => {
     expect(verdict([dep({ advisories: ["GHSA-6757-jp84-gxfx", "PYSEC-2021-142"] })]).ok).toBe(true);
   });

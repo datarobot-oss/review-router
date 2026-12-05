@@ -78,7 +78,20 @@ describe("addAdvisories", () => {
       { package: { name: "pypdf", ecosystem: "PyPI" }, version: "6.0.1" },
       { package: { name: "ruff", ecosystem: "PyPI" }, version: "0.9.0" },
       { package: { name: "@aws-sdk/client-s3", ecosystem: "npm" }, version: "3.1.0" },
-      { package: { name: "github.com/google/uuid", ecosystem: "Go" }, version: "1.6.0" },
+      { package: { name: "github.com/google/uuid", ecosystem: "Go" }, version: "v1.6.0" },
+    ]);
+  });
+
+  it("keeps the prefix of a Go version that already has one", async () => {
+    const fetchFn = osv([]);
+
+    await addAdvisories(
+      [dep({ name: "github.com/google/uuid", ecosystem: "go_modules", version: "v1.6.0" })],
+      { fetchFn, publicGoModules: everyGoModule }
+    );
+
+    expect(queries(fetchFn)).toEqual([
+      { package: { name: "github.com/google/uuid", ecosystem: "Go" }, version: "v1.6.0" },
     ]);
   });
 
@@ -150,7 +163,7 @@ describe("addAdvisories", () => {
       "github.com/google/uuid",
     ]);
     expect(queries(fetchFn)).toEqual([
-      { package: { name: "github.com/google/uuid", ecosystem: "Go" }, version: "6.0.1" },
+      { package: { name: "github.com/google/uuid", ecosystem: "Go" }, version: "v6.0.1" },
     ]);
     expect(result.map((d) => d.advisories)).toEqual([undefined, []]);
   });

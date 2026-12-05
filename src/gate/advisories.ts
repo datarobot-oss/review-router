@@ -4,7 +4,8 @@ import { code, listed } from "./package-diff/format";
 
 const OSV_URL = "https://api.osv.dev/v1/querybatch";
 const TIMEOUT_MS = 10_000;
-const MAX_QUERIES = 100;
+/** The most bumps of one pull request that the OSV check asks about. */
+export const MAX_ADVISORY_QUERIES = 100;
 const MAX_NAMES = 10;
 const MALICIOUS_PREFIX = "MAL-";
 const GO_ECOSYSTEM = "go_modules";
@@ -56,6 +57,14 @@ function osvName(dep: DependencyFacts): string {
     : dep.name;
 }
 
+/** The version as OSV stores it. A Go module version starts with `v`, which Dependabot drops. */
+function osvVersion(dep: DependencyFacts): string | undefined {
+  const { version } = dep;
+  return dep.ecosystem === GO_ECOSYSTEM && version && !version.startsWith("v")
+    ? `v${version}`
+    : version;
+}
+
 /** True for an OpenSSF malicious package ID, which OSV gives the `MAL-` prefix. */
 export function isMalicious(id: string): boolean {
   return id.startsWith(MALICIOUS_PREFIX);
@@ -81,8 +90,10 @@ function readIds(body: unknown, expected: number): string[][] | undefined {
  * Returns copies of the dependencies with `advisories` set to the OSV advisory IDs of the new
  * version, an empty list when OSV lists none. Asks OSV once, for at most the first 100 bumps of
  * pip, uv, npm and Go with a new version that it may send. Sends a Go module only when
- * `publicGoModules` names its path. A bump that isn't asked about, and every bump after a failed Go lookup or a failed request,
- * keeps `advisories` unset. An answer with an ID that isn't an OSV ID counts as a failed request. Doesn't modify `dependencies` and never throws.
+ * `publicGoModules` names its path, and its version with the `v` prefix. A bump that isn't asked
+ * about, and every bump after a failed Go lookup or a failed request, keeps `advisories` unset. An
+ * answer with an ID that isn't an OSV ID counts as a failed request. Doesn't modify `dependencies`
+ * and never throws.
  */
 export async function addAdvisories(
   dependencies: DependencyFacts[],
@@ -103,13 +114,13 @@ export async function addAdvisories(
   }
   const asked = supported
     .filter((dep) => dep.ecosystem !== GO_ECOSYSTEM || publicGo.has(dep.name))
-    .slice(0, MAX_QUERIES);
+    .slice(0, MAX_ADVISORY_QUERIES);
   if (asked.length === 0) return result;
 
   const fetchFn = options.fetchFn ?? (fetch as unknown as FetchFn);
   const queries = asked.map((dep) => ({
     package: { name: osvName(dep), ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
-    version: dep.version,
+    version: osvVersion(dep),
   }));
   try {
     const response = await fetchFn(OSV_URL, {

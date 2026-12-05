@@ -1,5 +1,5 @@
 import * as yaml from "js-yaml";
-import { isMalicious } from "./advisories";
+import { isMalicious, MAX_ADVISORY_QUERIES } from "./advisories";
 import {
   DependabotPolicy,
   DependencyRule,
@@ -256,7 +256,8 @@ function evaluateOne(dep: DependencyFacts, policy: DependabotPolicy): Dependency
 
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
- * of them pass. A new version that OSV lists as malicious fails whatever the rules say. A rule
+ * of them pass. A pull request with more dependencies than the OSV check covers fails. A new
+ * version that OSV lists as malicious fails whatever the rules say. A rule
  * with the action `human` beats every other rule. Otherwise the first matching rule decides, and
  * a dependency no rule matches follows the defaults.
  */
@@ -266,6 +267,13 @@ export function evaluateDependencies(
 ): DependencyVerdict {
   if (dependencies.length === 0) {
     return { ok: false, why: "The commit lists no dependency metadata." };
+  }
+  // The OSV check asks about this many at most, and an unchecked malicious version must not pass.
+  if (dependencies.length > MAX_ADVISORY_QUERIES) {
+    return {
+      ok: false,
+      why: `It updates ${dependencies.length} dependencies, more than the ${MAX_ADVISORY_QUERIES} that the OSV check covers.`,
+    };
   }
   const results = dependencies.map((dep) => ({ dep, result: evaluateOne(dep, policy) }));
   const failures = results.filter(({ result }) => result.reason);

@@ -531,6 +531,61 @@ describe("describeGoDiffs", () => {
     expect(report).toContain("### `good.io/m` v1.0.0 → v1.1.0\n\n- New `net` (network)");
   });
 
+  it.each([
+    ["a request that rejects", () => Promise.reject(new Error("socket hang up")), "socket hang up"],
+    [
+      "a body that is not a zip",
+      () =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          arrayBuffer: async () => new TextEncoder().encode("<html>Bad Gateway</html>").buffer,
+        }),
+      "The archive is not a zip file.",
+    ],
+  ])(
+    "reports a module with %s as not checked and goes on with the next",
+    async (_case, answer, reason) => {
+      const before = release("good.io/m", "v1.0.0", { "a.go": PLAIN });
+      const after = release("good.io/m", "v1.1.0", { "a.go": importing("net") });
+      const proxy = fakeProxy([before, after]);
+      const fetchFn = jest.fn(async (url: string, init: FetchInit) =>
+        url.includes("/bad.io/") ? answer() : proxy(url, init)
+      );
+
+      const report = await describeGoDiffs([change({ path: "bad.io/m" }), bump(before, after)], {
+        fetchFn,
+      });
+
+      expect(report).toContain(`### \`bad.io/m\` v1.0.0, new\n\nNot checked: \`${reason}\``);
+      expect(report).toContain("### `good.io/m` v1.0.0 → v1.1.0\n\n- New `net` (network)");
+    }
+  );
+
+  it.each([
+    ["the previous version", "v1.0.0"],
+    ["the new version", "v1.1.0"],
+  ])("reports a module whose request for %s rejects as not checked", async (_case, failing) => {
+    const [before, after] = quietUpgrade("bad.io/m");
+    const [goodBefore, goodAfter] = [
+      release("good.io/m", "v1.0.0", { "a.go": PLAIN }),
+      release("good.io/m", "v1.1.0", { "a.go": importing("net") }),
+    ];
+    const proxy = fakeProxy([before, after, goodBefore, goodAfter]);
+    const fetchFn = jest.fn(async (url: string, init: FetchInit) => {
+      if (url.endsWith(`/bad.io/m/@v/${failing}.zip`)) throw new Error("socket hang up");
+      return proxy(url, init);
+    });
+
+    const report = await describeGoDiffs([bump(before, after), bump(goodBefore, goodAfter)], {
+      fetchFn,
+    });
+
+    expect(report).toContain("### `bad.io/m` v1.0.0 → v1.1.0\n\nNot checked: `socket hang up`");
+    expect(report).toContain("### `good.io/m` v1.0.0 → v1.1.0\n\n- New `net` (network)");
+  });
+
   it("lists modules that are not known to be public without asking the proxy", async () => {
     const fetchFn = fakeProxy([]);
     const changes = [

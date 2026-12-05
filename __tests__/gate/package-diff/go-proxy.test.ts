@@ -341,6 +341,35 @@ describe("fetchModuleZip", () => {
     );
   });
 
+  it("passes on the error that the request to the proxy fails with", async () => {
+    const fetchFn = jest.fn(async (_url: string, _init: FetchInit) => {
+      throw new Error("socket hang up");
+    });
+
+    await expect(fetchModuleZip("golang.org/x/net", "v1.0.0", fetchFn)).rejects.toThrow(
+      new Error("socket hang up")
+    );
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes on the error that the request to the redirect target fails with", async () => {
+    const fetchFn = jest
+      .fn<Promise<ReturnType<typeof reply>>, [string, FetchInit]>()
+      .mockResolvedValueOnce(reply(302, { location: STORAGE_URL }))
+      .mockRejectedValueOnce(new Error("socket hang up"));
+
+    await expect(fetchModuleZip("golang.org/x/net", "v1.0.0", fetchFn)).rejects.toThrow(
+      new Error("socket hang up")
+    );
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns an empty body as an empty buffer without opening it as a zip", async () => {
+    const bytes = await fetchModuleZip("golang.org/x/net", "v1.0.0", fakeFetch(reply(200)));
+
+    expect(bytes.length).toBe(0);
+  });
+
   it("gives every request a 60 second timeout", async () => {
     const timeout = jest.spyOn(AbortSignal, "timeout");
     const fetchFn = fakeFetch(reply(302, { location: STORAGE_URL }), reply(200, { body: ZIP }));

@@ -56,7 +56,9 @@ export interface GoDiff {
   /**
    * Files of the new version that go/build compiles or links, or that are prebuilt libraries,
    * outside `testdata` and without a leading `_` or `.` in the file name. A `testdata` directory
-   * that a build file imports counts as a build directory.
+   * that a build file imports counts as a build directory. A file counts as new when the old
+   * version did not build it, including a file the old version held in a `testdata` directory that
+   * no build file imported.
    */
   newNative: string[];
   /** Hosts in changed files that no old version of a changed file has. */
@@ -209,6 +211,8 @@ export function diffModules(
 ): GoDiff {
   const oldTestdata = before ? importedTestdata(before) : NO_DIRECTORIES;
   const newTestdata = importedTestdata(after);
+  const builtBefore = (path: string): boolean =>
+    before !== undefined && before.files.has(path) && isNative(path, oldTestdata);
   const oldFiles = goSources(before, oldTestdata);
   const newFiles = goSources(after, newTestdata);
   const changed = [...newFiles]
@@ -312,9 +316,7 @@ export function diffModules(
     newInits: gained((scan) => scan.init).filter((path) => runsCommands.has(directoryOf(path))),
     newLinkname: gained((scan) => scan.linkname),
     newNative: [...after.files.keys()]
-      .filter(
-        (path) => !isDirectory(path) && isNative(path, newTestdata) && !before?.files.has(path)
-      )
+      .filter((path) => isNative(path, newTestdata) && !builtBefore(path))
       .sort(),
     newHosts: [...union([...newScans.values()].map((scan) => scan.hosts))]
       .filter((host) => !oldHosts.has(host))

@@ -347,6 +347,28 @@ describe("diffModules imported testdata", () => {
     expect(result.newNative).toEqual([]);
   });
 
+  it("reports a native file in a testdata directory that the new version starts to import", () => {
+    const files = { "testdata/evil/e.go": PLAIN, "testdata/evil/x.s": "TEXT" };
+
+    const result = diff(
+      { "main/main.go": PLAIN, ...files },
+      { "main/main.go": importsEvil, ...files }
+    );
+
+    expect(result.newNative).toEqual(["testdata/evil/x.s"]);
+  });
+
+  it("ignores a native file in a testdata directory that both versions import", () => {
+    const files = { "testdata/evil/e.go": PLAIN, "testdata/evil/x.s": "TEXT" };
+
+    const result = diff(
+      { "main/main.go": importsEvil, ...files },
+      { "main/main.go": importsEvil, ...files }
+    );
+
+    expect(result.newNative).toEqual([]);
+  });
+
   it("reads a testdata package that the old version imported as part of the old module", () => {
     const result = diff(
       { "main/main.go": importsEvil, "testdata/evil/e.go": importing("net") },

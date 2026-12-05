@@ -194,6 +194,8 @@ describe("fetchModuleZip", () => {
       "a host with storage.googleapis.com as user info",
       "https://storage.googleapis.com@evil.example/x.zip",
     ],
+    ["user info", "https://user:pw@storage.googleapis.com/x.zip"],
+    ["a user name without a password", "https://user@storage.googleapis.com/x.zip"],
     ["another port", "https://storage.googleapis.com:8443/x.zip"],
     ["plain http", "http://storage.googleapis.com/x.zip"],
     ["a relative URL", "/proxy-golang-org-prod/x.zip"],

@@ -72,7 +72,8 @@ function renderDiff(diff: GoDiff): string[] {
     lines.push(`- ${label} in the code: ${listed(diff.newHosts, MAX_NAMES)}.`);
   }
   if (diff.newBlobs.length > 0) {
-    const label = isNew ? "Long base64 string" : "New long base64 string";
+    const strings = diff.newBlobs.length === 1 ? "string" : "strings";
+    const label = isNew ? `Long base64 ${strings}` : `New long base64 ${strings}`;
     lines.push(`- ${label} ${inFiles(diff.newBlobs)}.`);
   }
   lines.push(countsLine(diff));

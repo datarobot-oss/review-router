@@ -229,6 +229,31 @@ describe("describeGoDiffs", () => {
     );
   });
 
+  it("uses the plural in the base64 line when two files hold a long string", async () => {
+    const before = release("example.com/m", "v1.0.0", { "a.go": PLAIN, "b.go": PLAIN });
+    const after = release("example.com/m", "v1.1.0", {
+      "a.go": `${PLAIN}var k = "${BLOB}"\n`,
+      "b.go": `${PLAIN}var k = "${BLOB}"\n`,
+    });
+    const fetchFn = fakeProxy([before, after]);
+
+    const report = await describeGoDiffs([bump(before, after)], { fetchFn });
+
+    expect(report).toContain("\n- New long base64 strings in 2 files: `a.go`, `b.go`.\n");
+  });
+
+  it("uses the plural in the base64 line of a module new to the build when two files hold one", async () => {
+    const after = release("example.com/m", "v1.0.0", {
+      "a.go": `${PLAIN}var k = "${BLOB}"\n`,
+      "b.go": `${PLAIN}var k = "${BLOB}"\n`,
+    });
+    const fetchFn = fakeProxy([after]);
+
+    const report = await describeGoDiffs([added(after)], { fetchFn });
+
+    expect(report).toContain("\n- Long base64 strings in 2 files: `a.go`, `b.go`.\n");
+  });
+
   it("gives a module new to the build its own heading when it has nothing else to report", async () => {
     const fresh = release("example.com/fresh", "v2.0.0", { "a.go": PLAIN });
     const [before, after] = quietUpgrade("a.io/x");
@@ -485,7 +510,7 @@ describe("describeGoDiffs", () => {
     expect(report?.endsWith("\n\n1 more module was not checked.")).toBe(true);
   });
 
-  it("lists the first fifty modules that may be private and counts the public ones past them", async () => {
+  it("lists 49 modules that may be private within the first fifty and counts the public one past them", async () => {
     const fetchFn = fakeProxy([]);
     const changes = [
       ...Array.from({ length: 49 }, (_, index) =>

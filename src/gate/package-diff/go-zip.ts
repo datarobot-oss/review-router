@@ -7,7 +7,7 @@ export interface GoZipLimits {
   maxTotalBytes: number;
 }
 
-/** The limits of Go's own module zip check on the entry count and the total file size. */
+/** The most entries the gate reads, and Go's own limit on the total size of the files. */
 export const GO_ZIP_LIMITS: GoZipLimits = {
   maxEntries: 100_000,
   maxTotalBytes: 500 * 1024 * 1024,

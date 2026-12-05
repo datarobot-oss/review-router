@@ -2,7 +2,7 @@ import { NewUse } from "./diff";
 import { ModuleZip } from "./go-zip";
 import { goCapability, GoFileScan, RUNS_COMMANDS, scanGoFile, scanGoImports } from "./golang";
 
-// A larger Go file is hashed by the zip reader but never read here.
+// A larger Go file is hashed by the zip reader. This module reads only its imports.
 const MAX_READ_BYTES = 10 * 1024 * 1024;
 // The extensions of the files that go/build compiles or links, and of prebuilt libraries.
 // Extensions are case-sensitive, as in go/build.
@@ -143,7 +143,9 @@ function importedTestdata(zip: ModuleZip): Set<string> {
     const directory = directoryOf(path);
     if (isGoSource(path, NO_DIRECTORIES)) built.push(path);
     else if (isGoSource(path, new Set([directory]))) {
-      pending.set(directory, [...(pending.get(directory) ?? []), path]);
+      const paths = pending.get(directory) ?? [];
+      paths.push(path);
+      pending.set(directory, paths);
     }
   }
 

@@ -2,6 +2,7 @@ import * as core from "@actions/core";
 import { DependencyFacts } from "../../../src/gate/dependabot";
 import { describeDependencyDiffs } from "../../../src/gate/package-diff";
 import { resetPackageDiffClock } from "../../../src/gate/package-diff/format";
+import { resetRepositoryLookups } from "../../../src/gate/package-diff/go-visibility";
 import * as gosum from "../../../src/gate/package-diff/gosum";
 import { Octokit } from "../../../src/types";
 
@@ -9,6 +10,7 @@ jest.mock("@actions/core");
 
 beforeEach(() => {
   resetPackageDiffClock();
+  resetRepositoryLookups();
   jest.mocked(core.info).mockClear();
 });
 

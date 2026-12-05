@@ -25,6 +25,15 @@ function isGithubName(name: string | undefined): name is string {
   return name !== undefined && name !== "." && name !== ".." && GITHUB_NAME.test(name);
 }
 
+// One lookup per repository for the whole process, so a sweep over many pull requests doesn't
+// repeat it. The key is `owner/repo` in lower case.
+const repositories = new Map<string, boolean>();
+
+/** Forgets the repositories looked up so far. Only tests need it: a run is one process. */
+export function resetRepositoryLookups(): void {
+  repositories.clear();
+}
+
 async function isPublicRepository(octokit: Octokit, owner: string, repo: string): Promise<boolean> {
   try {
     const { data } = await octokit.rest.repos.get({ owner, repo });
@@ -44,14 +53,14 @@ async function isPublicRepository(octokit: Octokit, owner: string, repo: string)
  * or `go.etcd.io`. Every other module is not public. A `github.com` path without an owner and a
  * repository name is not public and costs no API call. Any error from the repository lookup, such
  * as a 404, a 403, a 500 or a network failure, makes the repository not public. Asks the GitHub API
- * once for each repository, compared without case, with the spelling it meets first. Returns the
- * changes in the same order, leaves the changes past the limit as they are, and never throws.
+ * once for each repository in the whole process, compared without case, with the spelling it meets
+ * first, and keeps the answer, including a failure, for later calls. Returns the changes in the
+ * same order, leaves the changes past the limit as they are, and never throws.
  */
 export async function markPublicModules(
   octokit: Octokit,
   changes: GoModuleChange[]
 ): Promise<GoModuleChange[]> {
-  const repositories = new Map<string, boolean>();
   const marked: GoModuleChange[] = [];
   for (const change of changes.slice(0, MAX_MODULES)) {
     const [host, owner, repo] = change.path.split("/");

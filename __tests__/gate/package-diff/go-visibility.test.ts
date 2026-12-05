@@ -1,5 +1,8 @@
 import { GoModuleChange } from "../../../src/gate/package-diff/gosum";
-import { markPublicModules } from "../../../src/gate/package-diff/go-visibility";
+import {
+  markPublicModules,
+  resetRepositoryLookups,
+} from "../../../src/gate/package-diff/go-visibility";
 import { Octokit } from "../../../src/types";
 
 const change = (path: string, overrides: Partial<GoModuleChange> = {}): GoModuleChange => ({
@@ -32,6 +35,8 @@ const visibility = async (octokit: Octokit, paths: string[]) =>
       paths.map((path) => change(path))
     )
   ).map((marked) => marked.public);
+
+beforeEach(() => resetRepositoryLookups());
 
 describe("markPublicModules", () => {
   it("marks a module on a public GitHub repository public", async () => {
@@ -103,6 +108,36 @@ describe("markPublicModules", () => {
 
     expect(result).toEqual([false, false]);
     expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks once for a repository across calls", async () => {
+    const { octokit, get } = fakeOctokit({ "a/b": false });
+
+    await visibility(octokit, ["github.com/a/b"]);
+    const second = await visibility(octokit, ["github.com/A/B/v2"]);
+
+    expect(second).toEqual([true]);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a repository that fails marked private in later calls", async () => {
+    const { octokit, get } = fakeOctokit({});
+
+    await visibility(octokit, ["github.com/a/b"]);
+    const second = await visibility(octokit, ["github.com/a/b/v2"]);
+
+    expect(second).toEqual([false]);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again for a repository after the lookups are reset", async () => {
+    const { octokit, get } = fakeOctokit({ "a/b": false });
+    await visibility(octokit, ["github.com/a/b"]);
+
+    resetRepositoryLookups();
+    await visibility(octokit, ["github.com/a/b"]);
+
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it.each([

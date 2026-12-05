@@ -144,15 +144,20 @@ export function changedModules(base: string | undefined, head: string): GoModule
   return changes;
 }
 
-/** Joins lists of changes into one, keeping the first of each path, previous and version once. */
+/**
+ * Joins lists of changes into one, with one change for each module path and version, at the place
+ * where the pair first appears. Of changes that share a pair, keeps the one with a previous
+ * version, and among those the one with the highest previous version.
+ */
 export function mergeModuleChanges(lists: GoModuleChange[][]): GoModuleChange[] {
-  const seen = new Set<string>();
-  const merged: GoModuleChange[] = [];
+  const merged = new Map<string, GoModuleChange>();
   for (const change of lists.flat()) {
-    const key = JSON.stringify([change.path, change.previous, change.version]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(change);
+    const key = JSON.stringify([change.path, change.version]);
+    const kept = merged.get(key);
+    const higher =
+      change.previous !== undefined &&
+      (kept?.previous === undefined || compareVersions(change.previous, kept.previous) > 0);
+    if (!kept || higher) merged.set(key, change);
   }
-  return merged;
+  return [...merged.values()];
 }

@@ -37,12 +37,21 @@ function request(fetchFn: FetchFn, url: string) {
   return fetchFn(url, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "manual" });
 }
 
-/** The redirect target as a URL string when it is an HTTPS URL on STORAGE_HOST, else undefined. */
+/**
+ * The redirect target as a URL string when it is an HTTPS URL on STORAGE_HOST without user info,
+ * else undefined.
+ */
 function storageLocation(location: string | null | undefined): string | undefined {
   if (!location) return undefined;
   try {
     const url = new URL(location);
-    return url.protocol === "https:" && url.host === STORAGE_HOST ? url.href : undefined;
+    // A URL with user info makes fetch throw, with the whole URL in the message.
+    const accepted =
+      url.protocol === "https:" &&
+      url.host === STORAGE_HOST &&
+      url.username === "" &&
+      url.password === "";
+    return accepted ? url.href : undefined;
   } catch {
     return undefined;
   }

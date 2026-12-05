@@ -303,13 +303,58 @@ describe("mergeModuleChanges", () => {
     ]);
   });
 
-  it("keeps changes that differ in the previous version", () => {
+  describe("for one module and version", () => {
+    const fresh = change({ path: "a.io/m", version: "v2.0.0" });
+    const fromV1 = change({
+      path: "a.io/m",
+      previous: "v1.0.0",
+      previousHash: "h1:V1=",
+      version: "v2.0.0",
+    });
+    const fromV15 = change({
+      path: "a.io/m",
+      previous: "v1.5.0",
+      previousHash: "h1:V15=",
+      version: "v2.0.0",
+    });
+
+    it.each([
+      ["new in the first go.sum and upgraded in the second", [[fresh], [fromV1]]],
+      ["upgraded in the first go.sum and new in the second", [[fromV1], [fresh]]],
+    ])("merges a module that is %s into one change with the previous version", (_label, lists) => {
+      expect(mergeModuleChanges(lists)).toEqual([fromV1]);
+    });
+
+    it.each([
+      ["the higher previous version first", [[fromV15], [fromV1]]],
+      ["the higher previous version last", [[fromV1], [fromV15]]],
+    ])("merges two previous versions into the higher one, with %s", (_label, lists) => {
+      expect(mergeModuleChanges(lists)).toEqual([fromV15]);
+    });
+  });
+
+  it("keeps a module at the position where it first appears", () => {
     const merged = mergeModuleChanges([
+      [
+        change({ path: "a.io/m", version: "v2.0.0" }),
+        change({ path: "b.io/n", version: "v1.0.0" }),
+      ],
       [change({ path: "a.io/m", previous: "v1.0.0", version: "v2.0.0" })],
-      [change({ path: "a.io/m", previous: "v1.5.0", version: "v2.0.0" })],
     ]);
 
-    expect(merged).toHaveLength(2);
+    expect(merged.map((merge) => [merge.path, merge.previous])).toEqual([
+      ["a.io/m", "v1.0.0"],
+      ["b.io/n", undefined],
+    ]);
+  });
+
+  it("keeps changes that differ in the version", () => {
+    const merged = mergeModuleChanges([
+      [change({ path: "a.io/m", previous: "v1.0.0", version: "v2.0.0" })],
+      [change({ path: "a.io/m", previous: "v1.0.0", version: "v2.1.0" })],
+    ]);
+
+    expect(merged.map((merge) => merge.version)).toEqual(["v2.0.0", "v2.1.0"]);
   });
 
   it("keeps changes that differ in the path", () => {

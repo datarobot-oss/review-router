@@ -155,6 +155,23 @@ describe("addAdvisories", () => {
     expect(result[0].advisories).toBeUndefined();
   });
 
+  it("fills the 30 queries with bumps it may send, past Go modules it may not", async () => {
+    const privateGo = Array.from({ length: 30 }, (_, i) =>
+      dep({ name: `corp.example/m${i}`, ecosystem: "go_modules" })
+    );
+    const fetchFn = osv(["MAL-2025-1"]);
+
+    const result = await addAdvisories([...privateGo, dep({ name: "evil" })], {
+      fetchFn,
+      publicGoModules: async () => new Set<string>(),
+    });
+
+    expect(queries(fetchFn)).toEqual([
+      { package: { name: "evil", ecosystem: "PyPI" }, version: "6.0.1" },
+    ]);
+    expect(result[30].advisories).toEqual(["MAL-2025-1"]);
+  });
+
   it("asks about the first 30 bumps only", async () => {
     const deps = Array.from({ length: 31 }, (_, i) => dep({ name: `p${i}` }));
     const fetchFn = osv(...Array.from({ length: 30 }, () => []));

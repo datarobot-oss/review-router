@@ -69,8 +69,8 @@ function readIds(body: unknown, expected: number): string[][] | undefined {
 /**
  * Returns copies of the dependencies with `advisories` set to the OSV advisory IDs of the new
  * version, an empty list when OSV lists none. Asks OSV once, for at most the first 30 bumps of
- * pip, uv, npm and Go with a new version. Sends a Go module only when `publicGoModules` names its
- * path. A bump that isn't asked about, and every bump after a failed Go lookup or a failed request,
+ * pip, uv, npm and Go with a new version that it may send. Sends a Go module only when
+ * `publicGoModules` names its path. A bump that isn't asked about, and every bump after a failed Go lookup or a failed request,
  * keeps `advisories` unset. An answer with an ID that isn't an OSV ID counts as a failed request. Doesn't modify `dependencies` and never throws.
  */
 export async function addAdvisories(
@@ -79,9 +79,7 @@ export async function addAdvisories(
 ): Promise<DependencyFacts[]> {
   const result = dependencies.map((dep) => ({ ...dep }));
   if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) return result;
-  const supported = result
-    .filter((dep) => dep.version && OSV_ECOSYSTEMS.has(dep.ecosystem))
-    .slice(0, MAX_QUERIES);
+  const supported = result.filter((dep) => dep.version && OSV_ECOSYSTEMS.has(dep.ecosystem));
   const goPaths = supported.filter((dep) => dep.ecosystem === GO_ECOSYSTEM).map((dep) => dep.name);
   let publicGo = new Set<string>();
   try {
@@ -92,7 +90,9 @@ export async function addAdvisories(
     core.info(`No OSV advisories: ${error instanceof Error ? error.message : String(error)}`);
     return result;
   }
-  const asked = supported.filter((dep) => dep.ecosystem !== GO_ECOSYSTEM || publicGo.has(dep.name));
+  const asked = supported
+    .filter((dep) => dep.ecosystem !== GO_ECOSYSTEM || publicGo.has(dep.name))
+    .slice(0, MAX_QUERIES);
   if (asked.length === 0) return result;
 
   const fetchFn = options.fetchFn ?? (fetch as unknown as FetchFn);

@@ -87108,6 +87108,8 @@ const TIMEOUT_MS = 30_000;
 // A pure wheel for Python 3: a `py3` or `py3X` tag, alone or in a set such as `py2.py3`.
 const PURE_PY3_WHEEL = /-(?:[a-z0-9]+\.)*py3\d*(?:\.[a-z0-9]+)*-none-any\.whl$/;
 const LINUX_WHEEL = /manylinux\S*x86_64\.whl$/;
+// A Python 3 wheel with no ABI tag, such as a packaged binary: `-py3-none-manylinux...whl`.
+const PY3_NO_ABI_WHEEL = /-(?:[a-z0-9]+\.)*py3\d*(?:\.[a-z0-9]+)*-none-[^-]+\.whl$/;
 // The Python, ABI and platform tags that end a wheel name: `-cp312-cp312-manylinux...whl`.
 const CPYTHON_TAGS = /-cp(\d)(\d+)-[^-]+-[^-]+\.whl$/;
 function isReleaseFile(value) {
@@ -87120,17 +87122,22 @@ function isReleaseFile(value) {
         typeof file.size === "number" &&
         typeof file.digests?.sha256 === "string");
 }
-/** The Python version of a CPython Linux wheel as one number, or undefined for other wheels. */
-function cpythonRank(filename) {
-    const tags = CPYTHON_TAGS.exec(filename);
-    if (!tags || !LINUX_WHEEL.test(filename))
+/**
+ * The rank of a manylinux x86-64 wheel: its Python version as one number for a CPython wheel, 0
+ * for a Python 3 wheel with no ABI tag, undefined for other wheels.
+ */
+function linuxRank(filename) {
+    if (!LINUX_WHEEL.test(filename))
         return undefined;
-    return Number(tags[1]) * 1000 + Number(tags[2]);
+    const tags = CPYTHON_TAGS.exec(filename);
+    if (tags)
+        return Number(tags[1]) * 1000 + Number(tags[2]);
+    return PY3_NO_ABI_WHEEL.test(filename) ? 0 : undefined;
 }
 /**
  * Picks the wheel to read: a pure Python 3 wheel, else the manylinux x86-64 CPython wheel of the
- * highest Python version, a regular build over a free-threaded one. Returns undefined when the
- * release has neither.
+ * highest Python version, a regular build over a free-threaded one, else a manylinux x86-64
+ * Python 3 wheel with no ABI tag. Returns undefined when the release has none of these.
  */
 function pickWheel(files) {
     const wheels = files
@@ -87143,7 +87150,7 @@ function pickWheel(files) {
     let best;
     let bestRank = -1;
     for (const wheel of wheels) {
-        const rank = cpythonRank(wheel.filename);
+        const rank = linuxRank(wheel.filename);
         if (rank !== undefined && rank > bestRank) {
             best = wheel;
             bestRank = rank;

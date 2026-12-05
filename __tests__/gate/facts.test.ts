@@ -2,9 +2,11 @@ import { collectFacts, standingReviews } from "../../src/gate/facts";
 import { Octokit } from "../../src/types";
 import { addAdvisories } from "../../src/gate/advisories";
 import { addCompatibility } from "../../src/gate/compat";
+import { publicModulePaths } from "../../src/gate/package-diff/go-visibility";
 
 jest.mock("../../src/gate/advisories");
 jest.mock("../../src/gate/compat");
+jest.mock("../../src/gate/package-diff/go-visibility");
 
 beforeEach(() => {
   jest.mocked(addAdvisories).mockReset();
@@ -299,7 +301,18 @@ describe("collectFacts", () => {
     const { facts } = await collectFacts(octokit, "o", "r", 7);
 
     expect(facts.dependencies[0].advisories).toEqual(["MAL-1"]);
-    expect(jest.mocked(addAdvisories).mock.calls[0][1]?.publicGoModules).toBeInstanceOf(Function);
+  });
+
+  it("asks which Go modules are public through the repository lookups of the Go diff", async () => {
+    jest.mocked(publicModulePaths).mockResolvedValue(new Set(["github.com/google/uuid"]));
+    const { octokit } = fakeOctokit({ commits: [metadataCommit(DEPENDABOT_MESSAGE)] });
+    await collectFacts(octokit, "o", "r", 7);
+    const publicGoModules = jest.mocked(addAdvisories).mock.calls[0][1]?.publicGoModules;
+
+    const paths = await publicGoModules?.(["github.com/google/uuid"]);
+
+    expect(paths).toEqual(new Set(["github.com/google/uuid"]));
+    expect(publicModulePaths).toHaveBeenCalledWith(octokit, ["github.com/google/uuid"]);
   });
 
   it("asks OSV nothing for a pull request that Dependabot did not open", async () => {

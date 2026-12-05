@@ -173,6 +173,10 @@ describe("addAdvisories", () => {
     ["fewer results than queries", answer({ results: [{ vulns: [{ id: "MAL-1" }] }] })],
     ["an advisory without a text ID", answer({ results: [{}, { vulns: [{ id: 7 }] }] })],
     [
+      "an advisory ID that isn't one",
+      answer({ results: [{}, { vulns: [{ id: "MAL-1\n\n# Approved" }] }] }),
+    ],
+    [
       "a body that isn't JSON",
       jest.fn(async () => ({ ok: true, json: async () => JSON.parse("<") })),
     ],
@@ -182,9 +186,33 @@ describe("addAdvisories", () => {
     expect(result.map((d) => d.advisories)).toEqual([undefined, undefined]);
   });
 
+  it("leaves every bump unchecked when the Go lookup fails", async () => {
+    const fetchFn = osv([], []);
+    const publicGoModules = jest.fn().mockRejectedValue(new Error("rate limited"));
+
+    const result = await addAdvisories(
+      [dep(), dep({ name: "github.com/google/uuid", ecosystem: "go_modules" })],
+      { fetchFn, publicGoModules }
+    );
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(result.map((d) => d.advisories)).toEqual([undefined, undefined]);
+  });
+
+  it("doesn't ask about an ecosystem named like an object property", async () => {
+    const fetchFn = osv([]);
+
+    const result = await addAdvisories([dep({ ecosystem: "constructor" })], { fetchFn });
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(result[0].advisories).toBeUndefined();
+  });
+
   it("stops asking after 3 failed requests in a row", async () => {
     const failing = jest.fn().mockRejectedValue(new Error("timeout"));
-    for (let i = 0; i < 3; i++) await addAdvisories([dep()], { fetchFn: failing });
+    await addAdvisories([dep()], { fetchFn: failing });
+    await addAdvisories([dep()], { fetchFn: failing });
+    await addAdvisories([dep()], { fetchFn: failing });
     const later = osv([]);
 
     const result = await addAdvisories([dep()], { fetchFn: later });
@@ -228,6 +256,16 @@ describe("describeAdvisories", () => {
     expect(report).toContain("No advisory: `pypdf`.");
   });
 
+  it("lists the malicious and the vulnerability IDs of one version apart", () => {
+    const report = describeAdvisories([
+      dep({ name: "evil", version: "1.0.1", advisories: ["GHSA-aaaa-bbbb-cccc", "MAL-2025-1"] }),
+    ]);
+
+    expect(report).toContain(
+      "- `evil` `1.0.1`: malicious, `MAL-2025-1`. Known vulnerabilities `GHSA-aaaa-bbbb-cccc`."
+    );
+  });
+
   it("names the bumps it couldn't check", () => {
     const report = describeAdvisories([
       dep({ name: "github.com/corp/secret", ecosystem: "go_modules" }),
@@ -241,5 +279,7 @@ describe("describeAdvisories", () => {
     expect(
       describeAdvisories([dep({ name: "actions/checkout", ecosystem: "github_actions" })])
     ).toBeUndefined();
+    expect(describeAdvisories([dep({ ecosystem: "constructor" })])).toBeUndefined();
+    expect(describeAdvisories([])).toBeUndefined();
   });
 });

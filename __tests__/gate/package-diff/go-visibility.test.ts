@@ -284,4 +284,11 @@ describe("publicModulePaths", () => {
 
     expect(paths).toEqual(new Set(["github.com/google/uuid", "golang.org/x/net"]));
   });
+
+  it("returns an empty set without a call", async () => {
+    const { octokit, get } = fakeOctokit();
+
+    expect(await publicModulePaths(octokit, [])).toEqual(new Set());
+    expect(get).not.toHaveBeenCalled();
+  });
 });

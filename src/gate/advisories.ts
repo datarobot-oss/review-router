@@ -9,12 +9,14 @@ const MAX_NAMES = 10;
 const MALICIOUS_PREFIX = "MAL-";
 const GO_ECOSYSTEM = "go_modules";
 // Dependabot ecosystems and the OSV ecosystems that hold their packages.
-const OSV_ECOSYSTEMS: Record<string, string> = {
-  pip: "PyPI",
-  uv: "PyPI",
-  npm_and_yarn: "npm",
-  go_modules: "Go",
-};
+const OSV_ECOSYSTEMS = new Map([
+  ["pip", "PyPI"],
+  ["uv", "PyPI"],
+  ["npm_and_yarn", "npm"],
+  ["go_modules", "Go"],
+]);
+// An OSV ID: a database prefix, then the ID within the database, such as GHSA-6757-jp84-gxfx.
+const ADVISORY_ID = /^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,100}$/;
 
 // After this many failed requests in a row, the gate stops asking for the rest of the run, so a
 // black hole costs seconds on a sweep of many pull requests, not minutes.
@@ -57,7 +59,8 @@ function readIds(body: unknown, expected: number): string[][] | undefined {
     const vulns = (result as { vulns?: unknown } | null)?.vulns ?? [];
     if (!Array.isArray(vulns)) return undefined;
     const list = vulns.map((vuln) => (vuln as { id?: unknown } | null)?.id);
-    if (!list.every((id): id is string => typeof id === "string")) return undefined;
+    const valid = (id: unknown): id is string => typeof id === "string" && ADVISORY_ID.test(id);
+    if (!list.every(valid)) return undefined;
     ids.push(list);
   }
   return ids;
@@ -67,8 +70,8 @@ function readIds(body: unknown, expected: number): string[][] | undefined {
  * Returns copies of the dependencies with `advisories` set to the OSV advisory IDs of the new
  * version, an empty list when OSV lists none. Asks OSV once, for at most the first 30 bumps of
  * pip, uv, npm and Go with a new version. Sends a Go module only when `publicGoModules` names its
- * path. A bump that isn't asked about, and every bump after a failed request, keeps `advisories`
- * unset. Doesn't modify `dependencies` and never throws.
+ * path. A bump that isn't asked about, and every bump after a failed Go lookup or a failed request,
+ * keeps `advisories` unset. An answer with an ID that isn't an OSV ID counts as a failed request. Doesn't modify `dependencies` and never throws.
  */
 export async function addAdvisories(
   dependencies: DependencyFacts[],
@@ -77,19 +80,24 @@ export async function addAdvisories(
   const result = dependencies.map((dep) => ({ ...dep }));
   if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) return result;
   const supported = result
-    .filter((dep) => dep.version && OSV_ECOSYSTEMS[dep.ecosystem])
+    .filter((dep) => dep.version && OSV_ECOSYSTEMS.has(dep.ecosystem))
     .slice(0, MAX_QUERIES);
   const goPaths = supported.filter((dep) => dep.ecosystem === GO_ECOSYSTEM).map((dep) => dep.name);
-  const publicGo =
-    goPaths.length > 0 && options.publicGoModules
-      ? await options.publicGoModules(goPaths)
-      : new Set<string>();
+  let publicGo = new Set<string>();
+  try {
+    if (goPaths.length > 0 && options.publicGoModules) {
+      publicGo = await options.publicGoModules(goPaths);
+    }
+  } catch (error) {
+    core.info(`No OSV advisories: ${error instanceof Error ? error.message : String(error)}`);
+    return result;
+  }
   const asked = supported.filter((dep) => dep.ecosystem !== GO_ECOSYSTEM || publicGo.has(dep.name));
   if (asked.length === 0) return result;
 
   const fetchFn = options.fetchFn ?? (fetch as unknown as FetchFn);
   const queries = asked.map((dep) => ({
-    package: { name: dep.name, ecosystem: OSV_ECOSYSTEMS[dep.ecosystem] },
+    package: { name: dep.name, ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
     version: dep.version,
   }));
   try {
@@ -121,7 +129,7 @@ export async function addAdvisories(
  * checked. Returns markdown, or undefined when no bump is of those ecosystems.
  */
 export function describeAdvisories(dependencies: DependencyFacts[]): string | undefined {
-  const covered = dependencies.filter((dep) => OSV_ECOSYSTEMS[dep.ecosystem]);
+  const covered = dependencies.filter((dep) => OSV_ECOSYSTEMS.has(dep.ecosystem));
   if (covered.length === 0) return undefined;
   const lines: string[] = [];
   const clean: string[] = [];

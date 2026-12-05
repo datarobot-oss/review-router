@@ -31,6 +31,9 @@ const NATIVE_EXTENSIONS = new Set([
   ".dylib",
   ".dll",
 ]);
+// The prebuilt object and library files among NATIVE_EXTENSIONS. A reviewer can read a change to
+// source code such as `.s` or `.c` in a diff, but not a change to these.
+const PREBUILT_EXTENSIONS = new Set([".syso", ".so", ".a", ".dylib", ".dll"]);
 
 type ModuleFiles = ModuleZip["files"];
 
@@ -70,10 +73,10 @@ export interface GoDiff {
    */
   newNative: string[];
   /**
-   * Native files that the build set of both versions holds and whose bytes differ. Empty for a new
-   * module. Not a file that `newNative` lists.
+   * Prebuilt files (PREBUILT_EXTENSIONS) that the build set of both versions holds and whose bytes
+   * differ. Empty for a new module. Not a file that `newNative` lists.
    */
-  changedNative: string[];
+  changedPrebuilt: string[];
   /** Hosts in changed files that no old version of a changed file has. */
   newHosts: string[];
   /** Changed files with a long base64 string that the old version of the file lacked. */
@@ -123,6 +126,12 @@ function isGoSource(path: string, testdataDirectories: ReadonlySet<string>): boo
   return (
     isBuildFile(path, testdataDirectories) && path.endsWith(".go") && !path.endsWith("_test.go")
   );
+}
+
+function isPrebuilt(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot >= 0 && PREBUILT_EXTENSIONS.has(name.slice(dot));
 }
 
 function isNative(path: string, testdataDirectories: ReadonlySet<string>): boolean {
@@ -385,8 +394,8 @@ function newCapabilityUses(
 }
 
 /**
- * The native files of the new version that the build of the old version lacks, and those that both
- * versions build and whose bytes differ, each in sorted order.
+ * The native files of the new version that the build of the old version lacks, and the prebuilt
+ * files that both versions build and whose bytes differ, each in sorted order.
  */
 function nativeFiles(
   before: ModuleZip | undefined,
@@ -400,7 +409,7 @@ function nativeFiles(
     if (!isNative(path, newTestdata)) continue;
     const old = before?.files.get(path);
     if (!old || !isNative(path, oldTestdata)) added.push(path);
-    else if (old.sha256 !== file.sha256) changed.push(path);
+    else if (old.sha256 !== file.sha256 && isPrebuilt(path)) changed.push(path);
   }
   return { added: added.sort(), changed: changed.sort() };
 }
@@ -484,7 +493,7 @@ export function diffModules(
     newVarCalls: gained((scan) => scan.varCalls).filter(inCommandPackage),
     newLinkname: gained((scan) => scan.linkname),
     newNative: native.added,
-    changedNative: native.changed,
+    changedPrebuilt: native.changed,
     newHosts: [...union([...newRead.scans.values()].map((scan) => scan.hosts))]
       .filter((host) => !oldHosts.has(host))
       .sort(),
@@ -508,7 +517,7 @@ export function hasGoFacts(diff: GoDiff): boolean {
     diff.newVarCalls.length > 0 ||
     diff.newLinkname.length > 0 ||
     diff.newNative.length > 0 ||
-    diff.changedNative.length > 0 ||
+    diff.changedPrebuilt.length > 0 ||
     diff.newHosts.length > 0 ||
     diff.newBlobs.length > 0 ||
     diff.notRead.length > 0

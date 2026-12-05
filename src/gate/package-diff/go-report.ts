@@ -75,8 +75,8 @@ function renderDiff(diff: GoDiff): string[] {
     lines.push(`- ${label} ${inFiles(diff.newLinkname)}.`);
   }
   if (diff.newNative.length > 0) lines.push(nativeLine(diff.newNative, isNew, MAX_FILES));
-  if (diff.changedNative.length > 0) {
-    lines.push(`- Changed native code: ${listed(diff.changedNative, MAX_FILES)}.`);
+  if (diff.changedPrebuilt.length > 0) {
+    lines.push(`- Changed prebuilt binaries: ${listed(diff.changedPrebuilt, MAX_FILES)}.`);
   }
   if (diff.newHosts.length > 0) lines.push(hostsLine(diff.newHosts, isNew, MAX_NAMES));
   if (diff.newBlobs.length > 0) {

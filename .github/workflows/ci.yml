@@ -30,13 +30,15 @@ jobs:
           cache: npm
 
       - run: npm ci --ignore-scripts
-      # The registry sometimes answers an attestation request with plain text instead of JSON, for minutes at a time.
+      # The registry sometimes answers an attestation request with plain text instead of JSON. npm
+      # caches that answer for a year, so each retry starts from an empty cache.
       - run: |
+          npm audit signatures && exit 0
           for wait in 30 60; do
-            npm audit signatures && exit 0
             sleep "$wait"
+            npm audit signatures --cache "$(mktemp -d)" && exit 0
           done
-          npm audit signatures
+          exit 1
       - run: npm run format:check
       - run: npm run lint
       - run: npm test

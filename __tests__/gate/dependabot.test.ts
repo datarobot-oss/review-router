@@ -474,6 +474,26 @@ describe("evaluateDependencies with release facts", () => {
     );
   });
 
+  it("sends a version built from a repository the gate can't read to a person", () => {
+    const result = at({
+      released: { ...LONG_AGO, provenance: true },
+      previousRelease: { provenance: true, sourceRepository: "github.com/org/repo" },
+    });
+
+    expect(failed(result)).toBe(
+      "`pypdf`: 6.0.1 was built from an unknown repository, 6.0.0 from github.com/org/repo."
+    );
+  });
+
+  it("passes a version with a known repository when the previous one had none", () => {
+    const result = at({
+      released: { ...LONG_AGO, provenance: true, sourceRepository: "github.com/org/repo" },
+      previousRelease: { provenance: true },
+    });
+
+    expect(result.ok).toBe(true);
+  });
+
   it("passes a provenance change when the policy allows it", () => {
     const lost = { previousRelease: { provenance: true } };
 

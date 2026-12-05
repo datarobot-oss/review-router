@@ -247,12 +247,9 @@ function provenanceChange(dep: DependencyFacts): string | undefined {
   if (before.provenance && !after.provenance) {
     return `${dep.version} has no provenance, ${dep.previous} had it`;
   }
-  if (
-    before.sourceRepository &&
-    after.sourceRepository &&
-    before.sourceRepository !== after.sourceRepository
-  ) {
-    return `${dep.version} was built from ${after.sourceRepository}, ${dep.previous} from ${before.sourceRepository}`;
+  if (before.sourceRepository && before.sourceRepository !== after.sourceRepository) {
+    const repository = after.sourceRepository ?? "an unknown repository";
+    return `${dep.version} was built from ${repository}, ${dep.previous} from ${before.sourceRepository}`;
   }
   return undefined;
 }

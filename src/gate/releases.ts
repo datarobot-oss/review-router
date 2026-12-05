@@ -1,5 +1,5 @@
 import * as core from "@actions/core";
-import { bareName, canonicalVersion } from "./advisories";
+import { bareName, canonicalVersion, MAX_ADVISORY_QUERIES } from "./advisories";
 import { DependencyFacts, VersionRelease } from "./dependabot";
 import { isPackageName, isPackageVersion } from "./package-diff/npm-registry";
 import { FetchFn } from "./package-diff/pypi";
@@ -176,7 +176,11 @@ export async function addReleaseFacts(
   const fetchFn = options.fetchFn ?? (fetch as unknown as FetchFn);
   const result = dependencies.map((dep) => ({ ...dep }));
   const supported = result.filter((dep) => dep.version && SYSTEMS.has(dep.ecosystem));
-  const goPaths = supported.filter((dep) => dep.ecosystem === GO_ECOSYSTEM).map((dep) => dep.name);
+  // The same Go paths as the OSV check, so the repository lookups come from its cache.
+  const goPaths = supported
+    .filter((dep) => dep.ecosystem === GO_ECOSYSTEM)
+    .slice(0, MAX_ADVISORY_QUERIES)
+    .map((dep) => dep.name);
   let publicGo = new Set<string>();
   try {
     if (goPaths.length > 0 && options.publicGoModules) {

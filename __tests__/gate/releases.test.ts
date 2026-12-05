@@ -157,6 +157,18 @@ describe("addReleaseFacts", () => {
     expect(result.released).toBeUndefined();
   });
 
+  it("looks up the repositories of the first 100 Go modules only", async () => {
+    const goDeps = Array.from({ length: 150 }, (_, i) =>
+      dep({ name: `github.com/o/m${i}`, ecosystem: "go_modules" })
+    );
+    const publicGoModules = jest.fn(async (_paths: string[]) => new Set<string>());
+
+    await addReleaseFacts(goDeps, { fetchFn: fake({}), publicGoModules });
+
+    expect(publicGoModules.mock.calls[0][0]).toHaveLength(100);
+    expect(publicGoModules.mock.calls[0][0][99]).toBe("github.com/o/m99");
+  });
+
   it("leaves the facts of a version unset when deps.dev doesn't know it or fails", async () => {
     const fetchFn = fake({
       [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.5.0`]: new Error("timeout"),

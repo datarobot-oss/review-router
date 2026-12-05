@@ -97,6 +97,28 @@ describe("pickWheel", () => {
     expect(pickWheel(files)?.filename).toBe("pkg-1.0-cp39-abi3-manylinux_2_17_x86_64.whl");
   });
 
+  it("picks the manylinux x86-64 wheel of a Python 3 binary that needs no CPython ABI", () => {
+    const files = [
+      file("ruff-0.17.6-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"),
+      file("ruff-0.17.6-py3-none-musllinux_1_2_x86_64.whl"),
+      file("ruff-0.17.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"),
+      file("ruff-0.17.6-py3-none-macosx_11_0_arm64.whl"),
+    ];
+
+    expect(pickWheel(files)?.filename).toBe(
+      "ruff-0.17.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+    );
+  });
+
+  it("picks a CPython wheel over a Python 3 binary wheel", () => {
+    const files = [
+      file("pkg-1.0-py3-none-manylinux_2_17_x86_64.whl"),
+      file("pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"),
+    ];
+
+    expect(pickWheel(files)?.filename).toBe("pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.whl");
+  });
+
   it("picks nothing from a release with only a source archive and other platforms", () => {
     const files = [file("pkg-1.0.tar.gz"), file("pkg-1.0-cp312-cp312-win_amd64.whl")];
 

@@ -1,6 +1,7 @@
 import * as core from "@actions/core";
 import { Octokit } from "../../types";
 import { DependencyFacts } from "../dependabot";
+import { startTimer, TIME_LIMIT_REASON } from "./format";
 import { describeGoDiffs } from "./go-report";
 import { markPublicModules } from "./go-visibility";
 import { changedModules, GoModuleChange, mergeModuleChanges } from "./gosum";
@@ -164,11 +165,18 @@ async function npmChanges(
   owner: string,
   repo: string,
   pull: PullRange,
-  dependencies: DependencyFacts[]
+  dependencies: DependencyFacts[],
+  timeIsUp: () => boolean
 ): Promise<LockChange[]> {
   const lockfiles = [...new Set(pull.files.filter((file) => LOCKFILE.test(file)))].sort();
   const reads = await Promise.all(
-    lockfiles.slice(0, MAX_LOCKFILES).map((path) => readLockfile(octokit, owner, repo, pull, path))
+    lockfiles
+      .slice(0, MAX_LOCKFILES)
+      .map((path) =>
+        timeIsUp()
+          ? ({ unused: TIME_LIMIT_REASON } as const)
+          : readLockfile(octokit, owner, repo, pull, path)
+      )
   );
   const others = [...new Set(pull.files.filter((file) => OTHER_LOCKFILE.test(file)))].sort();
   const changes: LockChange[][] = [];
@@ -225,17 +233,25 @@ async function readGoSum(
 /**
  * The Go modules that the changed `go.sum` files add or move to another version, marked public
  * or not. Reads at most MAX_GO_SUMS files, in path order. A `go.sum` that is not used is logged
- * with the reason and adds no module.
+ * with the reason and adds no module. Once `timeIsUp` returns true, reads no file and looks up no
+ * repository.
  */
 async function goChanges(
   octokit: Octokit,
   owner: string,
   repo: string,
-  pull: PullRange
+  pull: PullRange,
+  timeIsUp: () => boolean
 ): Promise<GoModuleChange[]> {
   const goSums = [...new Set(pull.files.filter((file) => GO_SUM.test(file)))].sort();
   const reads = await Promise.all(
-    goSums.slice(0, MAX_GO_SUMS).map((path) => readGoSum(octokit, owner, repo, pull, path))
+    goSums
+      .slice(0, MAX_GO_SUMS)
+      .map((path) =>
+        timeIsUp()
+          ? ({ unused: TIME_LIMIT_REASON } as const)
+          : readGoSum(octokit, owner, repo, pull, path)
+      )
   );
   const changes: GoModuleChange[][] = [];
   reads.forEach((read, index) => {
@@ -245,7 +261,7 @@ async function goChanges(
   for (const path of goSums.slice(MAX_GO_SUMS)) {
     logUnusedGoSum(path, `over the limit of ${MAX_GO_SUMS} go.sum files`);
   }
-  return markPublicModules(octokit, mergeModuleChanges(changes));
+  return markPublicModules(octokit, mergeModuleChanges(changes), timeIsUp);
 }
 
 /**
@@ -261,8 +277,10 @@ async function goChanges(
  * resolves from another registry. Takes the Go modules from the `go.sum` files alone, and
  * downloads only those that `markPublicModules` marks public. Runs the npm part when a dependency
  * has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`. Logs each lockfile
- * and `go.sum` it doesn't use with the reason. Returns the Python, npm and Go sections as markdown
- * joined by a blank line, or undefined when none has one. Never throws.
+ * and `go.sum` it doesn't use with the reason. Starts the time limit that the three diffs share
+ * when the first of them has something to read, and once it has passed, reads no lockfile or
+ * `go.sum` and looks up no repository. Returns the Python, npm and Go sections as markdown joined
+ * by a blank line, or undefined when none has one. Never throws.
  */
 export async function describeDependencyDiffs(
   octokit: Octokit,
@@ -272,12 +290,16 @@ export async function describeDependencyDiffs(
   dependencies: DependencyFacts[],
   options?: DescribeOptions
 ): Promise<string | undefined> {
+  const now = options?.now ?? Date.now;
   const python = await describePackageDiffs(dependencies, options);
   const npm = dependencies.some((dep) => dep.ecosystem === NPM_ECOSYSTEM)
-    ? await describeNpmDiffs(await npmChanges(octokit, owner, repo, pull, dependencies), options)
+    ? await describeNpmDiffs(
+        await npmChanges(octokit, owner, repo, pull, dependencies, startTimer(now)),
+        options
+      )
     : undefined;
   const go = dependencies.some((dep) => dep.ecosystem === GO_ECOSYSTEM)
-    ? await describeGoDiffs(await goChanges(octokit, owner, repo, pull), options)
+    ? await describeGoDiffs(await goChanges(octokit, owner, repo, pull, startTimer(now)), options)
     : undefined;
   const sections = [python, npm, go].filter((section) => section !== undefined);
   return sections.length > 0 ? sections.join("\n\n") : undefined;

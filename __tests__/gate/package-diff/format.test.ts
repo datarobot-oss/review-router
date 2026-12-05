@@ -5,6 +5,7 @@ import {
   plain,
   resetPackageDiffClock,
   startClock,
+  startTimer,
 } from "../../../src/gate/package-diff/format";
 
 beforeEach(() => resetPackageDiffClock());
@@ -27,6 +28,27 @@ describe("startClock", () => {
     const later = startClock(() => 400_000);
 
     expect(() => later()).toThrow("the time limit for package diffs in this run ran out");
+  });
+});
+
+describe("startTimer", () => {
+  it("says the time is up only after the time limit", () => {
+    let time = 0;
+    const timeIsUp = startTimer(() => time);
+
+    time = 300_000;
+    expect(timeIsUp()).toBe(false);
+    time = 300_001;
+
+    expect(timeIsUp()).toBe(true);
+  });
+
+  it("shares the deadline of the first call with startClock", () => {
+    startClock(() => 0);
+
+    const timeIsUp = startTimer(() => 400_000);
+
+    expect(timeIsUp()).toBe(true);
   });
 });
 

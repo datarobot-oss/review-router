@@ -1,7 +1,7 @@
 // Far more than a real package needs. With the downloads in flight and one file's parse on top,
 // a run still ends well inside the 10-minute job timeout of the setup guide.
 const TIME_LIMIT_MS = 300_000;
-const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
+export const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
 const KIB = 1024;
 const MIB = 1024 * KIB;
 const MAX_TEXT_CODE_POINTS = 300;
@@ -22,14 +22,24 @@ export function resetPackageDiffClock(): void {
 }
 
 /**
- * Starts the time limit of the run if no call has, and returns a function that throws once the
- * limit has passed. The limit is TIME_LIMIT_MS from the first call in the process.
+ * Starts the time limit of the run if no call has, and returns a function that tells whether the
+ * limit has passed. The limit is TIME_LIMIT_MS from the first call of this function or of
+ * `startClock` in the process.
  */
-export function startClock(now: () => number): () => void {
+export function startTimer(now: () => number): () => boolean {
   runDeadline ??= now() + TIME_LIMIT_MS;
   const deadline = runDeadline;
+  return () => now() > deadline;
+}
+
+/**
+ * Starts the time limit of the run like `startTimer`, and returns a function that throws once the
+ * limit has passed.
+ */
+export function startClock(now: () => number): () => void {
+  const timeIsUp = startTimer(now);
   return () => {
-    if (now() > deadline) throw new Error(TIME_LIMIT_REASON);
+    if (timeIsUp()) throw new Error(TIME_LIMIT_REASON);
   };
 }
 

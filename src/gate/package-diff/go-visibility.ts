@@ -74,11 +74,13 @@ async function isPublicRepository(octokit: Octokit, owner: string, repo: string)
  * error from the repository lookup, such as a 404, a 403, a 500 or a network failure, makes the
  * repository not public. Asks the GitHub API once for each repository in the whole process,
  * compared without case, with the spelling it meets first, and keeps the answer, including a
- * failure, for later calls.
+ * failure, for later calls. Calls `timeIsUp` before each lookup. Once it returns true, a module
+ * whose repository isn't known keeps `public` unset, and the lookup isn't made.
  */
 export async function markPublicModules(
   octokit: Octokit,
-  changes: GoModuleChange[]
+  changes: GoModuleChange[],
+  timeIsUp: () => boolean = () => false
 ): Promise<GoModuleChange[]> {
   const marked: GoModuleChange[] = [];
   for (const change of changes.slice(0, MAX_MODULES)) {
@@ -89,6 +91,10 @@ export async function markPublicModules(
       const key = `${owner}/${repo}`.toLowerCase();
       let known = repositories.get(key);
       if (known === undefined) {
+        if (timeIsUp()) {
+          marked.push({ ...change });
+          continue;
+        }
         known = await isPublicRepository(octokit, owner, repo);
         repositories.set(key, known);
       }

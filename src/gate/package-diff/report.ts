@@ -129,10 +129,10 @@ async function describeBump(
 /**
  * Describes what changed inside each pip and uv package a pull request bumps, from the wheels on
  * PyPI. Checks at most MAX_PACKAGES packages per call. Stops before the next package, or the next
- * file of a package, once TIME_LIMIT_MS has passed since the first call in the process that had
- * a package to check. Returns markdown for
- * the check details, or undefined when there is nothing to check. Never throws: a package that
- * can't be checked gets its reason instead.
+ * file of a package, once the time limit of the run has passed. The limit starts at the first call
+ * in the process that had a package to check, or at the first read of `describeDependencyDiffs`.
+ * Returns markdown for the check details, or undefined when there is nothing to check. Never
+ * throws: a package that can't be checked gets its reason instead.
  */
 export async function describePackageDiffs(
   dependencies: DependencyFacts[],

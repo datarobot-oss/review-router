@@ -262,6 +262,45 @@ describe("markPublicModules", () => {
     expect(result[50].public).toBeUndefined();
   });
 
+  it("leaves public unset for a repository it would look up once the time is up", async () => {
+    const { octokit, get } = fakeOctokit({ "a/b": false });
+
+    const [marked] = await markPublicModules(octokit, [change("github.com/a/b")], () => true);
+
+    expect(marked.public).toBeUndefined();
+    expect(marked).toEqual(change("github.com/a/b"));
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("checks the time before each lookup and stops looking up once it is up", async () => {
+    const { octokit, get } = fakeOctokit({ "a/b": false, "c/d": false });
+    const timeIsUp = jest.fn().mockReturnValueOnce(false).mockReturnValue(true);
+
+    const result = await markPublicModules(
+      octokit,
+      [change("github.com/a/b"), change("github.com/c/d")],
+      timeIsUp
+    );
+
+    expect(result.map((marked) => marked.public)).toEqual([true, undefined]);
+    expect(get.mock.calls).toEqual([[{ owner: "a", repo: "b" }]]);
+  });
+
+  it("still marks a trusted host and a repository it already knows once the time is up", async () => {
+    const { octokit, get } = fakeOctokit({ "a/b": false });
+    await visibility(octokit, ["github.com/a/b"]);
+    get.mockClear();
+
+    const result = await markPublicModules(
+      octokit,
+      [change("golang.org/x/net"), change("github.com/A/B/v2")],
+      () => true
+    );
+
+    expect(result.map((marked) => marked.public)).toEqual([true, true]);
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it("returns an empty list without a call", async () => {
     const { octokit, get } = fakeOctokit();
 

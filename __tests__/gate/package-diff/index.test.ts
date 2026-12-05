@@ -1,7 +1,7 @@
 import * as core from "@actions/core";
 import { DependencyFacts } from "../../../src/gate/dependabot";
 import { describeDependencyDiffs } from "../../../src/gate/package-diff";
-import { resetPackageDiffClock } from "../../../src/gate/package-diff/format";
+import { resetPackageDiffClock, startClock } from "../../../src/gate/package-diff/format";
 import { resetRepositoryLookups } from "../../../src/gate/package-diff/go-visibility";
 import * as gosum from "../../../src/gate/package-diff/gosum";
 import { Octokit } from "../../../src/types";
@@ -97,6 +97,8 @@ const pull = (files: string[]) => ({ baseSha: "base1", headSha: "head1", files }
 const headings = (report: string | undefined) => report?.match(/^### .*$/gm);
 
 const MIB = 1024 * 1024;
+const TIME_LIMIT_MS = 300_000;
+const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
 
 /** The text followed by line breaks, so that it is exactly `bytes` long. */
 const paddedTo = (text: string, bytes: number) => text + "\n".repeat(bytes - text.length);
@@ -541,6 +543,61 @@ describe("describeDependencyDiffs", () => {
     expect(headings(report)).toEqual(["### `b` 2.0.0 → 2.1.0", "### `a` 1.0.0 → 1.1.0"]);
   });
 
+  it("reads no lockfile once the time limit has passed and falls back to the named bumps", async () => {
+    startClock(() => 0);
+    const fetchFn = emptyRegistry();
+    const { octokit, getContent } = fakeOctokit({
+      "base1:package-lock.json": lockfile({}),
+      "head1:package-lock.json": lockfile({}),
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["package-lock.json"]),
+      [dep("a", "1.0.0", "1.1.0")],
+      { fetchFn, now: () => TIME_LIMIT_MS + 1 }
+    );
+
+    expect(getContent).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(headings(report)).toEqual(["### `a` 1.0.0 → 1.1.0"]);
+    expect(jest.mocked(core.info).mock.calls).toEqual([
+      [
+        `Package diff: "package-lock.json" not used (${TIME_LIMIT_REASON}). ` +
+          "Using the npm bumps Dependabot names instead.",
+      ],
+    ]);
+  });
+
+  it("starts the time limit when it first reads a lockfile", async () => {
+    const files = {
+      "base1:package-lock.json": lockfile({}),
+      "head1:package-lock.json": lockfile({}),
+    };
+    await describeDependencyDiffs(
+      fakeOctokit(files).octokit,
+      "o",
+      "r",
+      pull(["package-lock.json"]),
+      [dep("a", "1.0.0", "1.0.0")],
+      { fetchFn: emptyRegistry(), now: () => 0 }
+    );
+    const { octokit, getContent } = fakeOctokit(files);
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["package-lock.json"]),
+      [dep("a", "1.0.0", "1.0.0")],
+      { fetchFn: emptyRegistry(), now: () => TIME_LIMIT_MS + 1 }
+    );
+
+    expect(getContent).not.toHaveBeenCalled();
+  });
+
   it("logs no lockfile content or error message", async () => {
     const { octokit } = fakeOctokit({
       "base1:package-lock.json": lockfile({}),
@@ -957,6 +1014,88 @@ describe("describeDependencyDiffs", () => {
     expect(jest.mocked(core.info).mock.calls).toEqual([
       ['Package diff: "go.sum" not used (over the 8 MiB limit).'],
     ]);
+  });
+
+  it("reads no go.sum once the time limit has passed", async () => {
+    startClock(() => 0);
+    const fetchFn = emptyRegistry();
+    const { octokit, getContent, get } = fakeOctokit({
+      "base1:go.sum": "",
+      "head1:go.sum": goSum(["github.com/google/uuid", "v1.6.0"]),
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("github.com/google/uuid", "v1.5.0", "v1.6.0")],
+      { fetchFn, now: () => TIME_LIMIT_MS + 1 }
+    );
+
+    expect(report).toBeUndefined();
+    expect(getContent).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(jest.mocked(core.info).mock.calls).toEqual([
+      [`Package diff: "go.sum" not used (${TIME_LIMIT_REASON}).`],
+    ]);
+  });
+
+  it("starts the time limit when it first reads a go.sum that changes nothing", async () => {
+    const files = { "base1:go.sum": "", "head1:go.sum": "" };
+    await describeDependencyDiffs(
+      fakeOctokit(files).octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry(), now: () => 0 }
+    );
+    const { octokit, getContent } = fakeOctokit(files);
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry(), now: () => TIME_LIMIT_MS + 1 }
+    );
+
+    expect(getContent).not.toHaveBeenCalled();
+  });
+
+  it("looks up no repository once the time limit passes after the reads", async () => {
+    let time = 0;
+    const fetchFn = emptyRegistry();
+    const { octokit, getContent, get } = fakeOctokit(
+      {
+        "base1:go.sum": "",
+        "head1:go.sum": goSum(["github.com/google/uuid", "v1.6.0"]),
+      },
+      { "google/uuid": false }
+    );
+    const serve = getContent.getMockImplementation()!;
+    getContent.mockImplementation(async (params) => {
+      const content = await serve(params);
+      time = TIME_LIMIT_MS + 1;
+      return content;
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("github.com/google/uuid", "v1.5.0", "v1.6.0")],
+      { fetchFn, now: () => time }
+    );
+
+    expect(get).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(headings(report)).toBeNull();
+    expect(report).toContain("Not checked, possibly private: `github.com/google/uuid`.");
   });
 
   it("reads at most ten go.sum files, in path order, and logs the rest", async () => {

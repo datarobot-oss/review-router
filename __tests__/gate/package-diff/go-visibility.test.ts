@@ -285,6 +285,15 @@ describe("publicModulePaths", () => {
     expect(paths).toEqual(new Set(["github.com/google/uuid", "golang.org/x/net"]));
   });
 
+  it("classifies every path, past the fifty that markPublicModules takes at once", async () => {
+    const { octokit } = fakeOctokit(
+      Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`o/r${index}`, false]))
+    );
+    const paths = Array.from({ length: 60 }, (_, index) => `github.com/o/r${index}`);
+
+    expect(await publicModulePaths(octokit, paths)).toEqual(new Set(paths));
+  });
+
   it("returns an empty set without a call", async () => {
     const { octokit, get } = fakeOctokit();
 

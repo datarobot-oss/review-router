@@ -100,13 +100,18 @@ export async function markPublicModules(
 }
 
 /**
- * The paths among the first MAX_MODULES of `paths` that `markPublicModules` marks public. Never
- * throws.
+ * The paths that `markPublicModules` marks public, asking it MAX_MODULES paths at a time so that
+ * every path is classified. Never throws.
  */
 export async function publicModulePaths(octokit: Octokit, paths: string[]): Promise<Set<string>> {
-  const marked = await markPublicModules(
-    octokit,
-    paths.map((path) => ({ path, version: "", hash: "" }))
-  );
-  return new Set(marked.filter((change) => change.public === true).map((change) => change.path));
+  const found = new Set<string>();
+  for (let start = 0; start < paths.length; start += MAX_MODULES) {
+    const chunk = paths.slice(start, start + MAX_MODULES);
+    const marked = await markPublicModules(
+      octokit,
+      chunk.map((path) => ({ path, version: "", hash: "" }))
+    );
+    marked.filter((change) => change.public === true).forEach((change) => found.add(change.path));
+  }
+  return found;
 }

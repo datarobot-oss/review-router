@@ -24,6 +24,10 @@ const MAX_LOCKFILES = 10;
 const GO_SUM = /(^|\/)go\.sum$/;
 // One go.sum costs two API calls too.
 const MAX_GO_SUMS = 10;
+const MIB = 1024 * 1024;
+// A single-line file of 50 MB took 1.1 GB to parse. A real lockfile is far smaller than its cap.
+const MAX_LOCKFILE_MIB = 32;
+const MAX_GO_SUM_MIB = 8;
 
 /** The pull request a diff covers: both commits of its range and the files it changes. */
 export interface PullRange {
@@ -56,17 +60,25 @@ async function readContent(
 /** A file at the base and at the head of the pull request, or why it can't be read. */
 type FilePair = { base: string | undefined; head: string } | { unused: string };
 
+/** The size in bytes of a file read as text, or 0 for a directory or a submodule. */
+function byteLength(content: unknown): number {
+  return typeof content === "string" ? Buffer.byteLength(content) : 0;
+}
+
 /**
  * Reads a file at the base and at the head of the pull request. A file that is missing at base
  * has an undefined `base`. The file is unused when either side can't be read, other than a base
- * that is missing. The reason never holds file content or an error message.
+ * that is missing, or when either side is over `maxMib` MiB. The raw contents API gives no size
+ * ahead of the body and the client reads the whole body, so the limit applies to the text read,
+ * before anything parses it. The reason never holds file content or an error message.
  */
 async function readFilePair(
   octokit: Octokit,
   owner: string,
   repo: string,
   pull: PullRange,
-  path: string
+  path: string,
+  maxMib: number
 ): Promise<FilePair> {
   try {
     const [base, head] = await Promise.all([
@@ -76,6 +88,9 @@ async function readFilePair(
       }),
       readContent(octokit, owner, repo, path, pull.headSha),
     ]);
+    if (Math.max(byteLength(base), byteLength(head)) > maxMib * MIB) {
+      return { unused: `over the ${maxMib} MiB limit` };
+    }
     return { base, head };
   } catch (error) {
     const status = (error as { status?: unknown } | null)?.status;
@@ -92,9 +107,9 @@ type LockfileRead = { changes: LockChange[]; elsewhere: Set<string> } | { unused
 /**
  * Reads the changes of one lockfile between the base and the head of the pull request. A
  * lockfile that is missing at base is new, so every package in it counts as new. The lockfile is
- * unused when either side can't be read, other than a base that is missing, when it isn't valid
- * JSON, or when the head has no `packages` map. The reason never holds lockfile content or an
- * error message.
+ * unused when either side can't be read, other than a base that is missing, when either side is
+ * over MAX_LOCKFILE_MIB, when it isn't valid JSON, or when the head has no `packages` map. The
+ * reason never holds lockfile content or an error message.
  */
 async function readLockfile(
   octokit: Octokit,
@@ -103,7 +118,7 @@ async function readLockfile(
   pull: PullRange,
   path: string
 ): Promise<LockfileRead> {
-  const pair = await readFilePair(octokit, owner, repo, pull, path);
+  const pair = await readFilePair(octokit, owner, repo, pull, path, MAX_LOCKFILE_MIB);
   if ("unused" in pair) return pair;
   const { base, head } = pair;
   try {
@@ -183,8 +198,8 @@ function logUnusedGoSum(path: string, reason: string): void {
 
 /**
  * Reads the changes of one `go.sum` between the base and the head of the pull request. The file is
- * unused when either side can't be read, other than a base that is missing, when either side isn't
- * text, or when its parse throws.
+ * unused when either side can't be read, other than a base that is missing, when either side is
+ * over MAX_GO_SUM_MIB, when either side isn't text, or when its parse throws.
  */
 async function readGoSum(
   octokit: Octokit,
@@ -193,7 +208,7 @@ async function readGoSum(
   pull: PullRange,
   path: string
 ): Promise<{ changes: GoModuleChange[] } | { unused: string }> {
-  const pair = await readFilePair(octokit, owner, repo, pull, path);
+  const pair = await readFilePair(octokit, owner, repo, pull, path, MAX_GO_SUM_MIB);
   if ("unused" in pair) return pair;
   const { base, head } = pair;
   // The API returns JSON, not text, for a directory or a submodule.
@@ -238,15 +253,16 @@ async function goChanges(
  * uv packages Dependabot names, every npm package that the changed `package-lock.json` files add
  * or move to another version, and every Go module that the changed `go.sum` files add or move to
  * another version. Reads at most MAX_LOCKFILES lockfiles and at most MAX_GO_SUMS `go.sum` files,
- * each in path order. Also checks the npm bumps Dependabot names for a lockfile that can't be
- * read or has no `packages` map, for a lockfile over the cap, when no `package-lock.json`
- * changed, and when the pull request changes a `yarn.lock`, `pnpm-lock.yaml`,
- * `npm-shrinkwrap.json`, `bun.lock` or `bun.lockb`. Skips a named bump whose name or `@scope/` a
- * lockfile that it read resolves from another registry. Takes the Go modules from the `go.sum`
- * files alone, and downloads only those that `markPublicModules` marks public. Runs the npm part
- * when a dependency has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`.
- * Logs each lockfile and `go.sum` it doesn't use with the reason. Returns the Python, npm and Go
- * sections as markdown joined by a blank line, or undefined when none has one. Never throws.
+ * each in path order. Doesn't use a lockfile over MAX_LOCKFILE_MIB MiB or a `go.sum` over
+ * MAX_GO_SUM_MIB MiB. Also checks the npm bumps Dependabot names for a lockfile that can't be
+ * used, for a lockfile over the limit of MAX_LOCKFILES, when no `package-lock.json` changed, and
+ * when the pull request changes a `yarn.lock`, `pnpm-lock.yaml`, `npm-shrinkwrap.json`,
+ * `bun.lock` or `bun.lockb`. Skips a named bump whose name or `@scope/` a lockfile that it read
+ * resolves from another registry. Takes the Go modules from the `go.sum` files alone, and
+ * downloads only those that `markPublicModules` marks public. Runs the npm part when a dependency
+ * has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`. Logs each lockfile
+ * and `go.sum` it doesn't use with the reason. Returns the Python, npm and Go sections as markdown
+ * joined by a blank line, or undefined when none has one. Never throws.
  */
 export async function describeDependencyDiffs(
   octokit: Octokit,

@@ -92,7 +92,30 @@ describe.each([
       "a call through an alias",
       'package p\nimport o "os"\nfunc f() { o.StartProcess("sh", nil, nil) }\n',
     ],
-    ["a mention in a comment", 'package p\nimport "os"\n// StartProcess\n'],
+    [
+      "a call after a line comment that names it",
+      'package p\nimport "os"\n// StartProcess runs a command\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
+    [
+      "a call after a block comment that holds a quote",
+      'package p\nimport "os"\n/* the " in StartProcess */\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
+    [
+      "a call after a string that holds a comment opener",
+      'package p\nimport "os"\nvar s = "/*"\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
+    [
+      "a call after a string that ends in an escaped backslash",
+      'package p\nimport "os"\nvar s = "\\\\"; var _, _ = os.StartProcess("sh", nil, nil)\n',
+    ],
+    [
+      "a call after a rune literal that holds a quote",
+      'package p\nimport "os"\nvar q = \'"\'; var _, _ = os.StartProcess("sh", nil, nil)\n',
+    ],
+    [
+      "a call after a raw string that holds a comment opener",
+      'package p\nimport "os"\nvar s = `//`\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
   ])("reports it for a file that imports os and has %s", (_label, source) => {
     expect([...importsOf(source)]).toEqual(["os", "os.StartProcess"]);
   });
@@ -108,8 +131,43 @@ describe.each([
     ],
     ["a longer identifier", 'package p\nimport "os"\nfunc f() { os.StartProcessLater() }\n'],
     ["a prefixed identifier", 'package p\nimport "os"\nfunc f() { MyStartProcess() }\n'],
+    ["a mention in a line comment", 'package p\nimport "os"\n// StartProcess\n'],
+    ["a mention in a block comment", 'package p\nimport "os"\n/* StartProcess\nmore */\n'],
+    ["a mention in an interpreted string", 'package p\nimport "os"\nvar s = "StartProcess"\n'],
+    [
+      "a mention after an escaped quote in a string",
+      'package p\nimport "os"\nvar s = "a\\"StartProcess"\n',
+    ],
+    ["a mention in a raw string", 'package p\nimport "os"\nvar s = `a\nStartProcess`\n'],
+    [
+      "a mention in a line comment after a rune literal",
+      "package p\nimport \"os\"\nvar r = 'a' // StartProcess\n",
+    ],
   ])("does not report it for %s", (_label, source) => {
     expect([...importsOf(source)]).not.toContain("os.StartProcess");
+  });
+});
+
+describe("scanGoImports os.StartProcess in a large file", () => {
+  it("finds a call after many comments and strings in linear time", () => {
+    const filler = '/* " StartProcess */ var s = "// StartProcess" // \' StartProcess\n';
+    const source = `package p\nimport "os"\n${filler.repeat(70_000)}var _, _ = os.StartProcess("sh", nil, nil)\n`;
+
+    const started = Date.now();
+    const imports = scanGoImports(source);
+
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect([...imports]).toEqual(["os", "os.StartProcess"]);
+  });
+
+  it("finds nothing in a file of unterminated strings and comments in linear time", () => {
+    const source = `package p\nimport "os"\n${'var s = "StartProcess\n'.repeat(200_000)}/* StartProcess`;
+
+    const started = Date.now();
+    const imports = scanGoImports(source);
+
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect([...imports]).toEqual(["os"]);
   });
 });
 
@@ -258,6 +316,76 @@ describe("scanGoFile varCalls", () => {
     ],
   ])("finds a var call that follows %s", (_label, declarations) => {
     expect(scanGoFile(`package p\nimport "os/exec"\n${declarations}`).varCalls).toBe(true);
+  });
+
+  it.each([
+    [
+      "an unclosed composite literal in a function",
+      execFile('func f() {\n\t_ = []string{"x"\nvar _ = exec.Command("sh").Run()\n'),
+    ],
+    ["an unclosed function", execFile('func f() {\nvar _ = exec.Command("sh").Run()\n')],
+    ["an unclosed const group", execFile('const (\nvar _ = exec.Command("sh").Run()\n')],
+    [
+      "an unclosed composite literal, through an alias",
+      'package p\nimport e "os/exec"\nfunc f() {\n\t_ = T{\nvar _ = e.Command("sh").Run()\n',
+    ],
+    [
+      "an unclosed composite literal, as os.StartProcess",
+      'package p\nimport "os"\nfunc f() {\n\t_ = T{\nvar _, _ = os.StartProcess("sh", nil, nil)\n',
+    ],
+    [
+      "an unclosed composite literal, with a space before the parenthesis",
+      execFile('func f() {\n\t_ = T{\nvar _ = exec.Command ("sh")\n'),
+    ],
+  ])("finds a top-level var call that the parser hides after %s", (_label, source) => {
+    expect(scanGoFile(source).varCalls).toBe(true);
+  });
+
+  it.each([
+    [
+      "a var in a complete function",
+      execFile('func f() {\n\tvar _ = exec.Command("sh").Run()\n}\nvar x = [\n'),
+    ],
+    [
+      "a call through an import that does not run commands",
+      'package p\nimport "strings"\nfunc f() {\nvar s = strings.ToUpper("x")\n',
+    ],
+    [
+      "a call through the path name when the import has an alias",
+      'package p\nimport e "os/exec"\nfunc f() {\nvar _ = exec.Command("sh")\n',
+    ],
+    ["a selector that is not called", execFile("func f() {\nvar _ = exec.Command\n")],
+    [
+      "a call through a field with the import name",
+      execFile('func f() {\nvar _ = a.exec.Command("sh")\n'),
+    ],
+    [
+      "an os call other than StartProcess",
+      'package p\nimport "os"\nfunc f() {\nvar _ = os.Getenv("A")\n',
+    ],
+    [
+      "a var line in a block comment",
+      execFile('func f() {\n/*\nvar _ = exec.Command("sh").Run()\n*/\n'),
+    ],
+    [
+      "a var line in a raw string",
+      execFile('func f() {\n\t_ = `\nvar _ = exec.Command("sh").Run()\n`\n'),
+    ],
+    ["a var line in a line comment", execFile('func f() {\n// var _ = exec.Command("sh").Run()\n')],
+  ])("finds no var call after a parse error in %s", (_label, source) => {
+    expect(scanGoFile(source).varCalls).toBe(false);
+  });
+
+  it("finds no var call in a var line of 5 million characters after a parse error", () => {
+    const source = `package p\nimport "os/exec"\nfunc f() {\nvar _ = "${"a".repeat(5_000_000)}"\n`;
+
+    expect(scanGoFile(source).varCalls).toBe(false);
+  });
+
+  it("does not search the text of a file without a parse error", () => {
+    const source = execFile('/*\nvar _ = exec.Command("sh").Run()\n*/\n');
+
+    expect(scanGoFile(source).varCalls).toBe(false);
   });
 
   it("finds no var call after a parse error when the call is not through an import that runs commands", () => {

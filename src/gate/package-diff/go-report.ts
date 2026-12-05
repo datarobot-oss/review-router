@@ -1,6 +1,19 @@
-import { byteSize, code, count, listed, notChecked, plural, startClock } from "./format";
+import {
+  byteSize,
+  code,
+  count,
+  heading,
+  hostsLine,
+  listed,
+  moreNotChecked,
+  nativeLine,
+  notChecked,
+  nothingToReport,
+  plural,
+  startClock,
+} from "./format";
 import { diffModules, GoDiff, hasGoFacts } from "./go-diff";
-import { fetchModuleZip, isModuleVersion } from "./go-proxy";
+import { assertProxyRequest, fetchModuleZip, isModuleVersion } from "./go-proxy";
 import { ModuleZip, openModuleZip } from "./go-zip";
 import { GoModuleChange } from "./gosum";
 import { FetchFn } from "./pypi";
@@ -14,11 +27,6 @@ const MAX_NAMES = 10;
 const MAX_FILES = 3;
 const HASH_MISMATCH = "The zip on proxy.golang.org doesn't match its go.sum hash.";
 const HASH_CONFLICT = "The go.sum files list different hashes for a version of this module.";
-
-/** A version as it can stand in a line of markdown: as it is when valid, else a code span. */
-function versionText(version: string): string {
-  return isModuleVersion(version) ? version : code(version);
-}
 
 function inFiles(files: string[]): string {
   return `in ${plural(files.length, "file", "files")}: ${listed(files, MAX_FILES)}`;
@@ -66,14 +74,11 @@ function renderDiff(diff: GoDiff): string[] {
     const label = isNew ? "`//go:linkname`" : "New `//go:linkname`";
     lines.push(`- ${label} ${inFiles(diff.newLinkname)}.`);
   }
-  if (diff.newNative.length > 0) {
-    const label = isNew ? "Native code" : "New native code";
-    lines.push(`- ${label}: ${listed(diff.newNative, MAX_FILES)}.`);
+  if (diff.newNative.length > 0) lines.push(nativeLine(diff.newNative, isNew, MAX_FILES));
+  if (diff.changedPrebuilt.length > 0) {
+    lines.push(`- Changed prebuilt binaries: ${listed(diff.changedPrebuilt, MAX_FILES)}.`);
   }
-  if (diff.newHosts.length > 0) {
-    const label = isNew ? "Network hosts" : "New network hosts";
-    lines.push(`- ${label} in the code: ${listed(diff.newHosts, MAX_NAMES)}.`);
-  }
+  if (diff.newHosts.length > 0) lines.push(hostsLine(diff.newHosts, isNew, MAX_NAMES));
   if (diff.newBlobs.length > 0) {
     const strings = diff.newBlobs.length === 1 ? "string" : "strings";
     const label = isNew ? `Long base64 ${strings}` : `New long base64 ${strings}`;
@@ -108,6 +113,8 @@ async function describeChange(
   checkTime: () => void
 ): Promise<GoDiff> {
   const { path, version, previous } = change;
+  assertProxyRequest(path, version);
+  if (previous !== undefined) assertProxyRequest(path, previous);
   const [before, after] = await Promise.all([
     previous === undefined ? undefined : download(path, previous, change.previousHash, fetchFn),
     download(path, version, change.hash, fetchFn),
@@ -120,10 +127,13 @@ async function describeChange(
  * version, from the module zips on proxy.golang.org. Checks each zip against its `go.sum` hash.
  * Takes the first MAX_MODULES changes in input order and counts the rest as not checked. Of those,
  * checks the ones whose `public` is true, and lists the others as possibly private without
- * requesting them. A change with `hashConflict` gets that as its reason, without a download. Once the time limit shared with the Python and npm diffs has passed, the module
- * in progress and each later public module get the time limit as their reason. Returns markdown for
- * the check details, or undefined when the list is empty. Never throws: a module that can't be
- * checked gets its reason instead.
+ * requesting them. A change with `hashConflict` gets that as its reason, without a download. So
+ * does a change whose path or version, new or previous, `assertProxyRequest` rejects. Once the time
+ * limit shared with the Python and npm diffs has passed, the module in progress and each later
+ * public module get the time limit as their reason. Names each module that has nothing to report
+ * once, however many of its versions have none, and only when no version of it has a section.
+ * Returns markdown for the check details, or undefined when the list is empty. Never throws: a
+ * module that can't be checked gets its reason instead.
  */
 export async function describeGoDiffs(
   changes: GoModuleChange[],
@@ -136,49 +146,38 @@ export async function describeGoDiffs(
   const possiblyPrivate = inScope.filter((change) => change.public !== true);
 
   const sections: string[] = [];
-  const withoutFacts: string[] = [];
+  const withoutFacts = new Set<string>();
+  const withSections = new Set<string>();
   for (const change of publicChanges) {
-    const heading =
-      `### ${code(change.path)} ` +
-      (change.previous === undefined
-        ? `${versionText(change.version)}, new`
-        : `${versionText(change.previous)} → ${versionText(change.version)}`);
+    const title = heading(change.path, change.previous, change.version, isModuleVersion);
     let body: string[];
     try {
       if (change.hashConflict) throw new Error(HASH_CONFLICT);
       checkTime();
       const diff = await describeChange(change, options.fetchFn, checkTime);
       if (!hasGoFacts(diff)) {
-        withoutFacts.push(change.path);
+        withoutFacts.add(change.path);
         continue;
       }
       body = renderDiff(diff);
     } catch (error) {
       body = [notChecked(error)];
     }
-    sections.push([heading, "", ...body].join("\n"));
+    sections.push([title, "", ...body].join("\n"));
+    withSections.add(change.path);
   }
 
   const parts = [...sections];
-  if (withoutFacts.length > 0) {
-    const noun = sections.length > 0 ? ["more module", "more modules"] : ["module", "modules"];
-    parts.push(
-      `${plural(withoutFacts.length, noun[0], noun[1])} changed with nothing to report: ` +
-        `${listed(withoutFacts, MAX_NAMES)}.`
-    );
+  const quiet = [...withoutFacts].filter((path) => !withSections.has(path));
+  if (quiet.length > 0) {
+    parts.push(nothingToReport(quiet, sections.length > 0, ["module", "modules"], MAX_NAMES));
   }
   if (possiblyPrivate.length > 0) {
     const paths = possiblyPrivate.map((change) => change.path);
     parts.push(`Not checked, possibly private: ${listed(paths, MAX_NAMES)}.`);
   }
   const rest = changes.length - MAX_MODULES;
-  if (rest > 0) {
-    parts.push(
-      rest === 1
-        ? "1 more module was not checked."
-        : `${count(rest)} more modules were not checked.`
-    );
-  }
+  if (rest > 0) parts.push(moreNotChecked(rest, "module", "modules"));
 
   return [
     "## Go module diff",

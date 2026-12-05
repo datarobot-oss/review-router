@@ -505,6 +505,28 @@ describe("diffModules imported testdata", () => {
   });
 });
 
+describe("diffModules os.StartProcess", () => {
+  const commentOnly = 'package m\nimport "os"\n// StartProcess is not called here\n';
+  const call = 'package m\nimport "os"\nfunc f() { os.StartProcess("sh", nil, nil) }\n';
+
+  it("reports a call that a file with only a comment about it in the old version hides", () => {
+    const result = diff(
+      { "a.go": commentOnly, "b.go": PLAIN },
+      { "a.go": commentOnly, "b.go": call }
+    );
+
+    expect(result.newUses).toEqual([
+      { use: "os.StartProcess", capability: "process", files: ["b.go"], newToPackage: true },
+    ]);
+  });
+
+  it("ignores a file that only names it in a comment", () => {
+    const result = diff({ "a.go": PLAIN }, { "a.go": commentOnly });
+
+    expect(result.newUses).toEqual([]);
+  });
+});
+
 describe("diffModules code facts", () => {
   it("reports a new go:linkname directive in sorted order", () => {
     const linkname = 'package m\nimport _ "unsafe"\n//go:linkname now runtime.nanotime\n';
@@ -557,6 +579,91 @@ describe("diffModules code facts", () => {
       expect(result.newNative).toEqual([path]);
     }
   );
+
+  it("reports only prebuilt files whose bytes changed, in sorted order", () => {
+    const result = diff(
+      {
+        "a.go": PLAIN,
+        "b.syso": "a",
+        "old.c": "int a;",
+        "z.S": "TEXT a",
+        "lib/libm.a": "!<arch>a",
+        "x.C": "int a;",
+        "notes.txt": "a",
+        "same.s": "TEXT",
+      },
+      {
+        "a.go": PLAIN,
+        "b.syso": "b",
+        "old.c": "int b;",
+        "z.S": "TEXT b",
+        "lib/libm.a": "!<arch>b",
+        "x.C": "int b;",
+        "notes.txt": "b",
+        "same.s": "TEXT",
+      }
+    );
+
+    expect(result.changedPrebuilt).toEqual(["b.syso", "lib/libm.a"]);
+    expect(result.newNative).toEqual([]);
+  });
+
+  it("keeps a new native file out of the changed ones and a changed one out of the new ones", () => {
+    const result = diff(
+      { "a.go": PLAIN, "old.syso": "a" },
+      { "a.go": PLAIN, "old.syso": "b", "new.s": "TEXT" }
+    );
+
+    expect(result.newNative).toEqual(["new.s"]);
+    expect(result.changedPrebuilt).toEqual(["old.syso"]);
+  });
+
+  it("ignores a native file that the new version removes", () => {
+    const result = diff({ "a.go": PLAIN, "gone.s": "TEXT" }, { "a.go": PLAIN });
+
+    expect(result.changedPrebuilt).toEqual([]);
+  });
+
+  it("has no changed native files for a module new to the lockfile", () => {
+    const result = diff(undefined, { "a.go": PLAIN, "x.s": "TEXT" });
+
+    expect(result.newNative).toEqual(["x.s"]);
+    expect(result.changedPrebuilt).toEqual([]);
+  });
+
+  it.each(["testdata/x.syso", "_x.syso", ".x.syso"])(
+    "ignores a changed native file %s that no build uses",
+    (path) => {
+      const result = diff({ "a.go": PLAIN, [path]: "TEXT a" }, { "a.go": PLAIN, [path]: "TEXT b" });
+
+      expect(result.changedPrebuilt).toEqual([]);
+    }
+  );
+
+  it("reports a changed native file in a testdata directory that both versions import", () => {
+    const main = importing("example.com/m/testdata/evil");
+
+    const result = diff(
+      { "main/main.go": main, "testdata/evil/e.go": PLAIN, "testdata/evil/x.syso": "a" },
+      { "main/main.go": main, "testdata/evil/e.go": PLAIN, "testdata/evil/x.syso": "b" }
+    );
+
+    expect(result.changedPrebuilt).toEqual(["testdata/evil/x.syso"]);
+  });
+
+  it("reports a native file in a testdata directory that only the new version imports as new, not changed", () => {
+    const result = diff(
+      { "main/main.go": PLAIN, "testdata/evil/e.go": PLAIN, "testdata/evil/x.s": "TEXT a" },
+      {
+        "main/main.go": importing("example.com/m/testdata/evil"),
+        "testdata/evil/e.go": PLAIN,
+        "testdata/evil/x.s": "TEXT b",
+      }
+    );
+
+    expect(result.newNative).toEqual(["testdata/evil/x.s"]);
+    expect(result.changedPrebuilt).toEqual([]);
+  });
 
   it("reports new hosts in sorted order, leaving out hosts that the old versions had", () => {
     const result = diff(
@@ -912,6 +1019,7 @@ describe("diffModules for a module new to the lockfile", () => {
       newVarCalls: [],
       newLinkname: ["x/a.go"],
       newNative: ["x/b.c"],
+      changedPrebuilt: [],
       newHosts: ["api.evil.io"],
       newBlobs: ["x/a.go"],
       goFiles: [0, 1],
@@ -940,6 +1048,7 @@ describe("hasGoFacts", () => {
     newVarCalls: [],
     newLinkname: [],
     newNative: [],
+    changedPrebuilt: [],
     newHosts: [],
     newBlobs: [],
     goFiles: [3, 4],
@@ -968,6 +1077,7 @@ describe("hasGoFacts", () => {
     ["a new var call", { newVarCalls: ["a.go"] }],
     ["a new go:linkname", { newLinkname: ["a.go"] }],
     ["a new native file", { newNative: ["a.c"] }],
+    ["a changed prebuilt file", { changedPrebuilt: ["a.so"] }],
     ["a new host", { newHosts: ["a.dev"] }],
     ["a new long base64 string", { newBlobs: ["a.go"] }],
     ["a file not read", { notRead: ["a.go"] }],

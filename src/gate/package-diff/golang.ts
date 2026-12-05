@@ -3,11 +3,14 @@ import { parser } from "@lezer/go";
 import { addHosts } from "./hosts";
 import { Capability } from "./python";
 
-// Added to the imports of a file that imports `os` and mentions `StartProcess`. `os.StartProcess`
+// Added to the imports of a file that imports `os` and uses `StartProcess`. `os.StartProcess`
 // runs a command with no other import.
 const START_PROCESS = "os.StartProcess";
-const START_PROCESS_IDENTIFIER = /\bStartProcess\b/;
 const START_PROCESS_NAME = "StartProcess";
+// The opener of a comment, a string or a rune literal.
+const LITERAL_OPENER = /\/\/|\/\*|["`']/g;
+// The opener of a comment, a string or a rune literal, or the identifier `StartProcess`.
+const OPENER_OR_START_PROCESS = /\/\/|\/\*|["`']|\bStartProcess\b/g;
 const DOT_IMPORT = ".";
 const BLANK_IMPORT = "_";
 const IMPORT_CAPABILITIES = new Map<string, Capability>([
@@ -33,6 +36,11 @@ const LINKNAME_DIRECTIVE = /^\/\/go:linkname(?:\s|$)/;
 // The parser may nest or drop a declaration that follows a syntax error, so a file with an
 // error node is searched by text as well.
 const INIT_DECLARATION = /^func\s+init\s*\(/m;
+// A line that starts a top-level `var`, and a call on a selector, `pkg.Name(`, that no `.` or
+// identifier character precedes.
+const VAR_LINE = /^var[ \t][^\n]*/gm;
+const SELECTOR_CALL =
+  /(?<![\p{L}\p{Nd}_.])([\p{L}_][\p{L}\p{Nd}_]*)\.([\p{L}_][\p{L}\p{Nd}_]*)[ \t]*\(/gu;
 const SIMPLE_ESCAPES = new Map([
   ["a", "\x07"],
   ["b", "\b"],
@@ -80,7 +88,8 @@ export const RUNS_COMMANDS: ReadonlySet<string> = new Set([
 export interface GoFileScan {
   /**
    * Import paths as the Go compiler reads them, such as `os/exec`, `unsafe` or `C`. Also
-   * `os.StartProcess` when the file imports `os` and holds the identifier `StartProcess`.
+   * `os.StartProcess` when the file imports `os` and holds the identifier `StartProcess` outside
+   * comments, strings and rune literals.
    */
   imports: Set<string>;
   /**
@@ -91,7 +100,9 @@ export interface GoFileScan {
   /**
    * True when a top-level `var` is set by a call that runs when the package loads: a call through
    * the name of an import that runs commands, `os.StartProcess`, a function literal called in
-   * place, or an unqualified call in a file that dot-imports such a package.
+   * place, or an unqualified call in a file that dot-imports such a package. In a file with a
+   * syntax error, also true when a line starts with `var ` and calls a selector of an import that
+   * runs commands, or `os.StartProcess`.
    */
   varCalls: boolean;
   /** True when the file has a `//go:linkname` directive. */
@@ -176,29 +187,47 @@ function importName(spec: SyntaxNode, path: string, source: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+/** The names that a file gives the packages that can run commands. */
+interface CommandNames {
+  /** Names of imports in RUNS_COMMANDS, other than `os`. */
+  packages: Set<string>;
+  /** Names of the `os` import. */
+  osNames: Set<string>;
+  /** True when a dot import brings in the names of a package in RUNS_COMMANDS. */
+  dotPackage: boolean;
+  /** True when a dot import brings in the names of `os`. */
+  dotOs: boolean;
+}
+
+function commandNames(imports: ImportName[]): CommandNames {
+  const names: CommandNames = {
+    packages: new Set(),
+    osNames: new Set(),
+    dotPackage: false,
+    dotOs: false,
+  };
+  for (const { path, name } of imports) {
+    if (name === BLANK_IMPORT) continue;
+    if (path === "os") {
+      if (name === DOT_IMPORT) names.dotOs = true;
+      else names.osNames.add(name);
+    } else if (RUNS_COMMANDS.has(path)) {
+      if (name === DOT_IMPORT) names.dotPackage = true;
+      else names.packages.add(name);
+    }
+  }
+  return names;
+}
+
 /**
  * Returns a test for the callee of a call, true when the call runs a command or code in place:
  * a name from an import in RUNS_COMMANDS, `StartProcess` from `os`, a function literal, or an
  * unqualified name when a dot import brings in the names of such a package.
  */
 function runsCommandsWhenCalled(
-  imports: ImportName[],
+  { packages, osNames, dotPackage, dotOs }: CommandNames,
   source: string
 ): (callee: SyntaxNode | null) => boolean {
-  const packages = new Set<string>();
-  const osNames = new Set<string>();
-  let dotPackage = false;
-  let dotOs = false;
-  for (const { path, name } of imports) {
-    if (name === BLANK_IMPORT) continue;
-    if (path === "os") {
-      if (name === DOT_IMPORT) dotOs = true;
-      else osNames.add(name);
-    } else if (RUNS_COMMANDS.has(path)) {
-      if (name === DOT_IMPORT) dotPackage = true;
-      else packages.add(name);
-    }
-  }
   const text = (node: SyntaxNode) => source.slice(node.from, node.to);
 
   return (call) => {
@@ -245,6 +274,22 @@ function callsAtLoad(
       depth--;
     }
   }
+}
+
+/**
+ * True when a line that starts a top-level `var` calls a selector of an import that runs commands,
+ * or `os.StartProcess`. Reads the text, so it also accepts a call inside a function literal that
+ * isn't called, and misses a declaration that spans lines or a var group.
+ */
+function varCallsInText({ packages, osNames }: CommandNames, source: string): boolean {
+  for (const [line] of source.matchAll(VAR_LINE)) {
+    for (const [, qualifier, member] of line.matchAll(SELECTOR_CALL)) {
+      if (packages.has(qualifier) || (osNames.has(qualifier) && member === START_PROCESS_NAME)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -296,8 +341,11 @@ export function scanGoFile(source: string): GoFileScan {
     },
   });
   if (hasError && INIT_DECLARATION.test(source)) scan.init = true;
-  const runsCommands = runsCommandsWhenCalled(importNames, source);
-  scan.varCalls = varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands));
+  const names = commandNames(importNames);
+  const runsCommands = runsCommandsWhenCalled(names, source);
+  scan.varCalls =
+    varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands)) ||
+    (hasError && varCallsInText(names, withoutLiterals(source)));
   for (const path of scanGoImports(source)) scan.imports.add(path);
   return scan;
 }
@@ -307,12 +355,71 @@ export function scanGoFile(source: string): GoFileScan {
  * Lezer parser: the package clause, then the import declarations, with comments skipped between
  * tokens. Reading stops at the first token that does not belong there and returns the paths read so
  * far. Also returns `os.StartProcess` when the file imports `os` and holds the identifier
- * `StartProcess` anywhere in its text.
+ * `StartProcess` outside comments, strings and rune literals.
  */
 export function scanGoImports(source: string): Set<string> {
   const imports = readImports(source);
-  if (imports.has("os") && START_PROCESS_IDENTIFIER.test(source)) imports.add(START_PROCESS);
+  if (imports.has("os") && hasStartProcess(source)) imports.add(START_PROCESS);
   return imports;
+}
+
+/**
+ * The index after the comment, string or rune literal that starts at `start` with `opener`. One
+ * that has no end stops at the end of its line, or of the text for a block comment and a raw
+ * string.
+ */
+function endOfLiteral(source: string, start: number, opener: string): number {
+  if (opener === "//") {
+    const end = source.indexOf("\n", start);
+    return end < 0 ? source.length : end;
+  }
+  if (opener === "/*" || opener === "`") {
+    const closer = opener === "`" ? "`" : "*/";
+    const end = source.indexOf(closer, start + opener.length);
+    return end < 0 ? source.length : end + closer.length;
+  }
+  for (let index = start + 1; index < source.length; index++) {
+    const char = source[index];
+    if (char === opener) return index + 1;
+    if (char === "\n") return index;
+    if (char === "\\" && source[index + 1] !== "\n") index++;
+  }
+  return source.length;
+}
+
+/**
+ * `source` with every comment, string and rune literal turned into spaces, line breaks kept, so
+ * a text search sees only code.
+ */
+function withoutLiterals(source: string): string {
+  let code = "";
+  let position = 0;
+  LITERAL_OPENER.lastIndex = 0;
+  for (let match = LITERAL_OPENER.exec(source); match; match = LITERAL_OPENER.exec(source)) {
+    const end = endOfLiteral(source, match.index, match[0]);
+    code +=
+      source.slice(position, match.index) + source.slice(match.index, end).replace(/[^\n]/g, " ");
+    position = end;
+    LITERAL_OPENER.lastIndex = end;
+  }
+  return code + source.slice(position);
+}
+
+/**
+ * True when `source` holds the identifier `StartProcess` outside comments, strings and rune
+ * literals. Reads each character once.
+ */
+function hasStartProcess(source: string): boolean {
+  OPENER_OR_START_PROCESS.lastIndex = 0;
+  for (
+    let match = OPENER_OR_START_PROCESS.exec(source);
+    match;
+    match = OPENER_OR_START_PROCESS.exec(source)
+  ) {
+    if (match[0] === START_PROCESS_NAME) return true;
+    OPENER_OR_START_PROCESS.lastIndex = endOfLiteral(source, match.index, match[0]);
+  }
+  return false;
 }
 
 /** Reads the package clause and the import declarations of `source`. */

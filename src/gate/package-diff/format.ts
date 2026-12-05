@@ -1,7 +1,10 @@
 // Far more than a real package needs. With the downloads in flight and one file's parse on top,
 // a run still ends well inside the 10-minute job timeout of the setup guide.
 const TIME_LIMIT_MS = 300_000;
-const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
+export const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
+// For one GitHub API request of the package diffs. A request that hangs must not hold the job
+// past its timeout.
+export const API_TIMEOUT_MS = 30_000;
 const KIB = 1024;
 const MIB = 1024 * KIB;
 const MAX_TEXT_CODE_POINTS = 300;
@@ -22,14 +25,24 @@ export function resetPackageDiffClock(): void {
 }
 
 /**
- * Starts the time limit of the run if no call has, and returns a function that throws once the
- * limit has passed. The limit is TIME_LIMIT_MS from the first call in the process.
+ * Starts the time limit of the run if no call has, and returns a function that tells whether the
+ * limit has passed. The limit is TIME_LIMIT_MS from the first call of this function or of
+ * `startClock` in the process.
  */
-export function startClock(now: () => number): () => void {
+export function startTimer(now: () => number): () => boolean {
   runDeadline ??= now() + TIME_LIMIT_MS;
   const deadline = runDeadline;
+  return () => now() > deadline;
+}
+
+/**
+ * Starts the time limit of the run like `startTimer`, and returns a function that throws once the
+ * limit has passed.
+ */
+export function startClock(now: () => number): () => void {
+  const timeIsUp = startTimer(now);
   return () => {
-    if (now() > deadline) throw new Error(TIME_LIMIT_REASON);
+    if (timeIsUp()) throw new Error(TIME_LIMIT_REASON);
   };
 }
 
@@ -87,4 +100,76 @@ export function notChecked(error: unknown): string {
 export function listed(items: string[], limit: number): string {
   const shown = items.slice(0, limit).map(code).join(", ");
   return items.length > limit ? `${shown} and ${count(items.length - limit)} more` : shown;
+}
+
+/**
+ * A version as it can stand in a line of markdown: as it is when `isPlain` accepts it, else a code
+ * span.
+ */
+function versionText(version: string, isPlain: (version: string) => boolean): string {
+  return isPlain(version) ? version : code(version);
+}
+
+/**
+ * The heading of one package or module section: its name as a code span, then `previous → version`,
+ * or `version, new` when there is no previous version. A version that `isPlain` rejects becomes a
+ * code span.
+ */
+export function heading(
+  name: string,
+  previous: string | undefined,
+  version: string,
+  isPlain: (version: string) => boolean
+): string {
+  const versions =
+    previous === undefined
+      ? `${versionText(version, isPlain)}, new`
+      : `${versionText(previous, isPlain)} → ${versionText(version, isPlain)}`;
+  return `### ${code(name)} ${versions}`;
+}
+
+/**
+ * The line for what a report didn't check because it is past the limit of the report: "1 more
+ * package was not checked." or "N more packages were not checked."
+ */
+export function moreNotChecked(rest: number, one: string, many: string): string {
+  return rest === 1
+    ? `1 more ${one} was not checked.`
+    : `${count(rest)} more ${many} were not checked.`;
+}
+
+/**
+ * The line for the packages or modules that changed with nothing to report, `names` as code spans.
+ * Says "more" when `afterSections` is true, since sections for other packages or modules come
+ * first.
+ */
+export function nothingToReport(
+  names: string[],
+  afterSections: boolean,
+  noun: [one: string, many: string],
+  limit: number
+): string {
+  const [one, many] = afterSections ? [`more ${noun[0]}`, `more ${noun[1]}`] : noun;
+  return `${plural(names.length, one, many)} changed with nothing to report: ${listed(names, limit)}.`;
+}
+
+/** The line for files that were too large to read, so their uses were not checked. */
+export function tooLargeToRead(files: string[], limit: number): string {
+  const [verb, whose] = files.length === 1 ? ["was", "its"] : ["were", "their"];
+  return (
+    `- ${plural(files.length, "file", "files")} ${verb} too large to read, so ${whose} ` +
+    `uses were not checked: ${listed(files, limit)}.`
+  );
+}
+
+/** The line for the hosts that URLs in the code name: "New" unless the package or module is new. */
+export function hostsLine(hosts: string[], isNew: boolean, limit: number): string {
+  const label = isNew ? "Network hosts" : "New network hosts";
+  return `- ${label} in the code: ${listed(hosts, limit)}.`;
+}
+
+/** The line for native code files: "New" unless the package or module is new. */
+export function nativeLine(files: string[], isNew: boolean, limit: number): string {
+  const label = isNew ? "Native code" : "New native code";
+  return `- ${label}: ${listed(files, limit)}.`;
 }

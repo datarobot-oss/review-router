@@ -1,4 +1,18 @@
-import { byteSize, code, count, listed, notChecked, plural, startClock } from "./format";
+import {
+  byteSize,
+  code,
+  count,
+  heading,
+  hostsLine,
+  listed,
+  moreNotChecked,
+  nativeLine,
+  notChecked,
+  nothingToReport,
+  plural,
+  startClock,
+  tooLargeToRead,
+} from "./format";
 import { LockChange } from "./lockfile";
 import { diffNpm, hasFacts, NpmDiff, snapshotNpm } from "./npm-diff";
 import { fetchManifest, fetchTarball, isPackageVersion } from "./npm-registry";
@@ -12,11 +26,6 @@ const MAX_FILES = 3;
 const MAX_COMMAND_CHARS = 300;
 const MOVED_REGISTRY_LINE =
   "- Moved to the public npm registry from another registry, so the previous version is not compared.";
-
-/** A version as it can stand in a line of markdown: as it is when semver, else a code span. */
-function versionText(version: string): string {
-  return isPackageVersion(version) ? version : code(version);
-}
 
 function shortened(command: string): string {
   return command.length > MAX_COMMAND_CHARS ? `${command.slice(0, MAX_COMMAND_CHARS)}…` : command;
@@ -68,29 +77,17 @@ function renderDiff(diff: NpmDiff): string[] {
         `${plural(use.files.length, "file", "files")}: ${listed(use.files, MAX_FILES)}.`
     );
   }
-  if (diff.newHosts.length > 0) {
-    const label = isNew ? "Network hosts" : "New network hosts";
-    lines.push(`- ${label} in the code: ${listed(diff.newHosts, MAX_NAMES)}.`);
-  }
+  if (diff.newHosts.length > 0) lines.push(hostsLine(diff.newHosts, isNew, MAX_NAMES));
   if (diff.newObfuscated.length > 0) {
     const files = isNew
       ? plural(diff.newObfuscated.length, "file", "files")
       : plural(diff.newObfuscated.length, "new file", "new files");
     lines.push(`- Obfuscated code in ${files}: ${listed(diff.newObfuscated, MAX_FILES)}.`);
   }
-  if (diff.newNative.length > 0) {
-    const label = isNew ? "Native code" : "New native code";
-    lines.push(`- ${label}: ${listed(diff.newNative, MAX_FILES)}.`);
-  }
+  if (diff.newNative.length > 0) lines.push(nativeLine(diff.newNative, isNew, MAX_FILES));
   lines.push(filesLine(diff));
   const { notRead, unparsed } = diff;
-  if (notRead.length > 0) {
-    const [verb, whose] = notRead.length === 1 ? ["was", "its"] : ["were", "their"];
-    lines.push(
-      `- ${plural(notRead.length, "file", "files")} ${verb} too large to read, so ${whose} ` +
-        `uses were not checked: ${listed(notRead, MAX_FILES)}.`
-    );
-  }
+  if (notRead.length > 0) lines.push(tooLargeToRead(notRead, MAX_FILES));
   if (unparsed.length > 0) {
     const whose = unparsed.length === 1 ? "its" : "their";
     lines.push(
@@ -144,11 +141,7 @@ export async function describeNpmDiffs(
   const sections: string[] = [];
   const withoutFacts: string[] = [];
   for (const change of registry.slice(0, MAX_PACKAGES)) {
-    const heading =
-      `### ${code(change.name)} ` +
-      (change.previous === undefined
-        ? `${versionText(change.version)}, new`
-        : `${versionText(change.previous)} → ${versionText(change.version)}`);
+    const title = heading(change.name, change.previous, change.version, isPackageVersion);
     let body: string[];
     try {
       checkTime();
@@ -162,15 +155,13 @@ export async function describeNpmDiffs(
       body = [notChecked(error)];
     }
     if (change.previousElsewhere) body.unshift(MOVED_REGISTRY_LINE);
-    sections.push([heading, "", ...body].join("\n"));
+    sections.push([title, "", ...body].join("\n"));
   }
 
   const parts = [...sections];
   if (withoutFacts.length > 0) {
-    const noun = sections.length > 0 ? ["more package", "more packages"] : ["package", "packages"];
     parts.push(
-      `${plural(withoutFacts.length, noun[0], noun[1])} changed with nothing to report: ` +
-        `${listed(withoutFacts, MAX_NAMES)}.`
+      nothingToReport(withoutFacts, sections.length > 0, ["package", "packages"], MAX_NAMES)
     );
   }
   if (elsewhere.length > 0) {
@@ -178,13 +169,7 @@ export async function describeNpmDiffs(
     parts.push(`Not checked, not from the public npm registry: ${listed(names, MAX_NAMES)}.`);
   }
   const rest = registry.length - MAX_PACKAGES;
-  if (rest > 0) {
-    parts.push(
-      rest === 1
-        ? "1 more package was not checked."
-        : `${count(rest)} more packages were not checked.`
-    );
-  }
+  if (rest > 0) parts.push(moreNotChecked(rest, "package", "packages"));
 
   return [
     "## npm package diff",

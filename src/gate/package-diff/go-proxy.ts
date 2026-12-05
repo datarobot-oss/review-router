@@ -36,6 +36,15 @@ export function escapeModulePath(text: string): string {
   return text.replace(/[A-Z]/g, (letter) => `!${letter.toLowerCase()}`);
 }
 
+/**
+ * Throws, with a message that holds neither value, when `isModulePath` rejects the path or
+ * `isModuleVersion` rejects the version.
+ */
+export function assertProxyRequest(path: string, version: string): void {
+  if (!isModulePath(path)) throw new Error("The module path is not valid on the Go module proxy.");
+  if (!isModuleVersion(version)) throw new Error("The version is not a valid Go module version.");
+}
+
 function request(fetchFn: FetchFn, url: string) {
   return fetchFn(url, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "manual" });
 }
@@ -62,22 +71,21 @@ function storageLocation(location: string | null | undefined): string | undefine
 
 /**
  * Downloads the zip of one version of a module from proxy.golang.org. Throws, before any request,
- * when `isModulePath` rejects the path or `isModuleVersion` rejects the version. Sends every
- * request with `redirect: "manual"` and gives it TIMEOUT_MS. Follows one redirect (status 301,
- * 302, 303, 307 or 308), only when `Location` is an absolute HTTPS URL on storage.googleapis.com
- * without user info. Throws for any other redirect and for a second redirect. Also throws when a
- * response has a status other than 2xx or a redirect, or when the zip is over MAX_ZIP_BYTES, which
- * it checks in `content-length` of the response that carries the body before it reads the body
- * and again on the body. It reads a streamed body chunk by chunk and stops at the limit. Errors
- * from `fetchFn` pass through. The messages built here never include the redirect URL.
+ * what `assertProxyRequest` throws for the path and the version. Sends every request with
+ * `redirect: "manual"` and gives it TIMEOUT_MS. Follows one redirect (status 301, 302, 303, 307 or
+ * 308), only when `Location` is an absolute HTTPS URL on storage.googleapis.com without user info.
+ * Throws for any other redirect and for a second redirect. Throws when a response has a status
+ * other than 2xx or a redirect. Throws when the zip is over MAX_ZIP_BYTES. Checks that limit in
+ * the `content-length` of the response that carries the body, before it reads the body, and again
+ * on the body itself. Reads a streamed body chunk by chunk and stops at the limit. Errors from
+ * `fetchFn` pass through. The messages built here never include the redirect URL.
  */
 export async function fetchModuleZip(
   path: string,
   version: string,
   fetchFn: FetchFn = fetch as unknown as FetchFn
 ): Promise<Buffer> {
-  if (!isModulePath(path)) throw new Error("The module path is not valid on the Go module proxy.");
-  if (!isModuleVersion(version)) throw new Error("The version is not a valid Go module version.");
+  assertProxyRequest(path, version);
   const label = `${path} ${version}`;
 
   let response = await request(

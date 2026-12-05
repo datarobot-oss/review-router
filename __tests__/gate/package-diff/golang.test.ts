@@ -11,6 +11,9 @@ describe("goCapability", () => {
     ["syscall", "process"],
     ["golang.org/x/sys/unix", "process"],
     ["golang.org/x/sys/windows", "process"],
+    ["golang.org/x/sys/plan9", "process"],
+    ["golang.org/x/sys/execabs", "process"],
+    ["os.StartProcess", "process"],
     ["plugin", "dynamic code"],
     ["unsafe", "unsafe memory"],
     ["C", "native code"],
@@ -38,7 +41,11 @@ describe("RUNS_COMMANDS", () => {
       "syscall",
       "golang.org/x/sys/unix",
       "golang.org/x/sys/windows",
+      "golang.org/x/sys/plan9",
+      "golang.org/x/sys/execabs",
       "plugin",
+      "C",
+      "os.StartProcess",
     ]);
   });
 });
@@ -69,6 +76,40 @@ describe("scanGoFile imports", () => {
     "package p\n",
   ])("finds no import in %j", (source) => {
     expect([...scanGoFile(source).imports]).toEqual([]);
+  });
+});
+
+describe.each([
+  ["scanGoFile", (source: string) => scanGoFile(source).imports],
+  ["scanGoImports", scanGoImports],
+])("%s os.StartProcess", (_name, importsOf) => {
+  it.each([
+    [
+      "a call in a function body",
+      'package p\nimport "os"\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
+    [
+      "a call through an alias",
+      'package p\nimport o "os"\nfunc f() { o.StartProcess("sh", nil, nil) }\n',
+    ],
+    ["a mention in a comment", 'package p\nimport "os"\n// StartProcess\n'],
+  ])("reports it for a file that imports os and has %s", (_label, source) => {
+    expect([...importsOf(source)]).toEqual(["os", "os.StartProcess"]);
+  });
+
+  it.each([
+    [
+      "a file that imports os and never mentions StartProcess",
+      'package p\nimport "os"\nfunc f() { os.Exit(1) }\n',
+    ],
+    [
+      "a file that mentions StartProcess without importing os",
+      'package p\nimport "syscall"\nfunc f() { syscall.StartProcess("sh", nil, nil) }\n',
+    ],
+    ["a longer identifier", 'package p\nimport "os"\nfunc f() { os.StartProcessLater() }\n'],
+    ["a prefixed identifier", 'package p\nimport "os"\nfunc f() { MyStartProcess() }\n'],
+  ])("does not report it for %s", (_label, source) => {
+    expect([...importsOf(source)]).not.toContain("os.StartProcess");
   });
 });
 

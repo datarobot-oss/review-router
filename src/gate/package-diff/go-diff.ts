@@ -34,6 +34,8 @@ const NATIVE_EXTENSIONS = new Set([
 
 type ModuleFiles = ModuleZip["files"];
 
+const NO_DIRECTORIES: ReadonlySet<string> = new Set();
+
 /** What changed between two versions of a Go module, or what a new module holds. */
 export interface GoDiff {
   /** True when the module has no old version, so every fact counts as new. */
@@ -53,7 +55,8 @@ export interface GoDiff {
   newLinkname: string[];
   /**
    * Files of the new version that go/build compiles or links, or that are prebuilt libraries,
-   * outside `testdata` and without a leading `_` or `.` in the file name.
+   * outside `testdata` and without a leading `_` or `.` in the file name. A `testdata` directory
+   * that a build file imports counts as a build directory.
    */
   newNative: string[];
   /** Hosts in changed files that no old version of a changed file has. */
@@ -77,35 +80,85 @@ function isDirectory(path: string): boolean {
   return path === "" || path.endsWith("/");
 }
 
-/** True for a file that a build can use: not in `testdata`, not named with a leading `_` or `.`. */
-function isBuildFile(path: string): boolean {
+/** The directory of a path without a trailing slash, or an empty string at the module root. */
+function directoryOf(path: string): string {
+  return path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+}
+
+/**
+ * True for a file that a build can use: not named with a leading `_` or `.`, and not in a
+ * `testdata` directory unless `testdataDirectories` holds its directory.
+ */
+function isBuildFile(path: string, testdataDirectories: ReadonlySet<string>): boolean {
   const elements = path.split("/");
   const name = elements[elements.length - 1];
+  const inTestdata = elements.slice(0, -1).includes("testdata");
   return (
     !isDirectory(path) &&
     !name.startsWith("_") &&
     !name.startsWith(".") &&
-    !elements.includes("testdata")
+    (!inTestdata || testdataDirectories.has(directoryOf(path)))
   );
 }
 
-function isGoSource(path: string): boolean {
-  return isBuildFile(path) && path.endsWith(".go") && !path.endsWith("_test.go");
+function isGoSource(path: string, testdataDirectories: ReadonlySet<string>): boolean {
+  return (
+    isBuildFile(path, testdataDirectories) && path.endsWith(".go") && !path.endsWith("_test.go")
+  );
 }
 
-function isNative(path: string): boolean {
+function isNative(path: string, testdataDirectories: ReadonlySet<string>): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
-  return isBuildFile(path) && dot >= 0 && NATIVE_EXTENSIONS.has(name.slice(dot));
+  return (
+    isBuildFile(path, testdataDirectories) && dot >= 0 && NATIVE_EXTENSIONS.has(name.slice(dot))
+  );
 }
 
-/** The directory of a path with its trailing slash, or an empty string at the module root. */
-function directoryOf(path: string): string {
-  return path.slice(0, path.lastIndexOf("/") + 1);
+/**
+ * The `testdata` directories of a module that its build files import, directly or through one
+ * another, as paths relative to the module. Go builds an imported `testdata` package, though `./...`
+ * skips it. Matches an import path by its ending, so it needs no module path, and a false match
+ * only reads more files.
+ */
+function importedTestdata(zip: ModuleZip): Set<string> {
+  const readImports = (path: string): Set<string> => {
+    try {
+      return scanGoImports(zip.text(path));
+    } catch {
+      return new Set();
+    }
+  };
+  const built: string[] = [];
+  const pending = new Map<string, string[]>();
+  for (const path of zip.files.keys()) {
+    const directory = directoryOf(path);
+    if (isGoSource(path, NO_DIRECTORIES)) built.push(path);
+    else if (isGoSource(path, new Set([directory]))) {
+      pending.set(directory, [...(pending.get(directory) ?? []), path]);
+    }
+  }
+
+  const included = new Set<string>();
+  if (pending.size === 0) return included;
+  const imports = union(built.map(readImports));
+  // A Set visits the entries that the loop adds, so an imported package adds its own imports.
+  for (const imported of imports) {
+    for (const [directory, paths] of pending) {
+      if (!imported.endsWith(`/${directory}`)) continue;
+      pending.delete(directory);
+      included.add(directory);
+      for (const path of paths) for (const found of readImports(path)) imports.add(found);
+    }
+  }
+  return included;
 }
 
-function goSources(zip: ModuleZip | undefined): ModuleFiles {
-  return new Map([...(zip?.files ?? [])].filter(([path]) => isGoSource(path)));
+function goSources(
+  zip: ModuleZip | undefined,
+  testdataDirectories: ReadonlySet<string>
+): ModuleFiles {
+  return new Map([...(zip?.files ?? [])].filter(([path]) => isGoSource(path, testdataDirectories)));
 }
 
 function isTooLarge(file: { size: number } | undefined): boolean {
@@ -139,7 +192,9 @@ function read<T>(
 
 /**
  * Compares two versions of a Go module, or lists what a new module holds when `before` is
- * undefined. Reads the `.go` files that a build compiles, without running any of their code.
+ * undefined. Reads the `.go` files that a build compiles, without running any of their code. A
+ * `testdata` directory counts as a build directory in a version when a build file of that version
+ * imports it.
  * Scans in full the files of `after` that are new or differ from `before`, and their old
  * versions. Reads only the imports of unchanged files, of files that `after` removes, and of
  * changed files over 10 MiB, which it names in `notRead` since it checks none of their other
@@ -152,8 +207,10 @@ export function diffModules(
   after: ModuleZip,
   beforeEachFile?: () => void
 ): GoDiff {
-  const oldFiles = goSources(before);
-  const newFiles = goSources(after);
+  const oldTestdata = before ? importedTestdata(before) : NO_DIRECTORIES;
+  const newTestdata = importedTestdata(after);
+  const oldFiles = goSources(before, oldTestdata);
+  const newFiles = goSources(after, newTestdata);
   const changed = [...newFiles]
     .filter(([path, file]) => oldFiles.get(path)?.sha256 !== file.sha256)
     .map(([path]) => path);
@@ -255,7 +312,9 @@ export function diffModules(
     newInits: gained((scan) => scan.init).filter((path) => runsCommands.has(directoryOf(path))),
     newLinkname: gained((scan) => scan.linkname),
     newNative: [...after.files.keys()]
-      .filter((path) => !isDirectory(path) && isNative(path) && !before?.files.has(path))
+      .filter(
+        (path) => !isDirectory(path) && isNative(path, newTestdata) && !before?.files.has(path)
+      )
       .sort(),
     newHosts: [...union([...newScans.values()].map((scan) => scan.hosts))]
       .filter((host) => !oldHosts.has(host))

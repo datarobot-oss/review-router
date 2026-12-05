@@ -129,7 +129,7 @@ describe("diffModules capability imports", () => {
 });
 
 describe("diffModules init functions", () => {
-  it.each(["os/exec", "plugin"])(
+  it.each(["os/exec", "plugin", "C"])(
     "reports a new init in a package where an unchanged file imports %s",
     (path) => {
       const result = diff(
@@ -194,6 +194,166 @@ describe("diffModules init functions", () => {
     );
 
     expect(result.newInits).toEqual([]);
+  });
+});
+
+describe("diffModules os.StartProcess", () => {
+  const callsStartProcess =
+    'package m\nimport "os"\nfunc run() { os.StartProcess("sh", nil, nil) }\n';
+
+  it("reports a new init in a file that imports only os and calls os.StartProcess", () => {
+    const result = diff(
+      { "a.go": PLAIN },
+      {
+        "a.go": 'package m\nimport "os"\nfunc init() { os.StartProcess("sh", nil, nil) }\n',
+      }
+    );
+
+    expect(result.newInits).toEqual(["a.go"]);
+    expect(result.newUses).toEqual([
+      { use: "os.StartProcess", capability: "process", files: ["a.go"], newToPackage: true },
+    ]);
+  });
+
+  it("ignores a file that imports os and never mentions StartProcess", () => {
+    const result = diff({ "a.go": PLAIN }, { "a.go": importing("os", "func init() {}\n") });
+
+    expect(result.newUses).toEqual([]);
+    expect(result.newInits).toEqual([]);
+  });
+
+  it("reports a new init in a package where an unchanged file calls os.StartProcess", () => {
+    const result = diff(
+      { "x/a.go": PLAIN, "x/b.go": callsStartProcess },
+      { "x/a.go": "package m\nfunc init() {}\n", "x/b.go": callsStartProcess }
+    );
+
+    expect(result.newInits).toEqual(["x/a.go"]);
+  });
+
+  it("ignores os.StartProcess in a changed file when an unchanged file already calls it", () => {
+    const result = diff(
+      { "a.go": callsStartProcess, "b.go": PLAIN },
+      { "a.go": callsStartProcess, "b.go": callsStartProcess }
+    );
+
+    expect(result.newUses).toEqual([]);
+  });
+});
+
+describe("diffModules imported testdata", () => {
+  const importsEvil = 'package main\nimport _ "example.com/m/testdata/evil"\n';
+  const evil = importing("os/exec", "func init() {}\n");
+
+  it("reads a testdata package that a changed build file imports", () => {
+    const result = diff(
+      { "main/main.go": PLAIN },
+      { "main/main.go": importsEvil, "testdata/evil/e.go": evil }
+    );
+
+    expect(result.newUses).toEqual([
+      { use: "os/exec", capability: "process", files: ["testdata/evil/e.go"], newToPackage: true },
+    ]);
+    expect(result.newInits).toEqual(["testdata/evil/e.go"]);
+  });
+
+  it("reads a testdata package that another imported testdata package imports", () => {
+    const result = diff(
+      { "main/main.go": PLAIN },
+      {
+        "main/main.go": 'package main\nimport _ "example.com/m/testdata/a"\n',
+        "testdata/a/a.go": 'package a\nimport _ "example.com/m/testdata/b"\n',
+        "testdata/b/b.go": importing("os/exec"),
+      }
+    );
+
+    expect(result.newUses.map((use) => [use.use, use.files])).toEqual([
+      ["os/exec", ["testdata/b/b.go"]],
+    ]);
+  });
+
+  it("counts an imported testdata file among the Go files", () => {
+    const result = diff(
+      { "main/main.go": PLAIN },
+      { "main/main.go": importsEvil, "testdata/evil/e.go": evil }
+    );
+
+    expect(result.goFiles).toEqual([1, 2]);
+  });
+
+  it("ignores a testdata package that no build file imports", () => {
+    const result = diff(
+      { "main/main.go": PLAIN },
+      { "main/main.go": PLAIN, "testdata/evil/e.go": evil }
+    );
+
+    expect(result.newUses).toEqual([]);
+    expect(result.newInits).toEqual([]);
+    expect(result.goFiles).toEqual([1, 1]);
+  });
+
+  it.each<[string, Files]>([
+    ["a test file", { "main/main_test.go": importsEvil }],
+    ["a file named with a leading _", { "main/_main.go": importsEvil }],
+    ["a testdata package that no build file imports", { "testdata/other/o.go": importsEvil }],
+    [
+      "a test file of an imported testdata package",
+      {
+        "main/main.go": 'package main\nimport _ "example.com/m/testdata/a"\n',
+        "testdata/a/a.go": PLAIN,
+        "testdata/a/a_test.go": importsEvil,
+      },
+    ],
+    [
+      "a directory with a longer name",
+      { "main/main.go": 'package main\nimport _ "example.com/m/mytestdata/evil"\n' },
+    ],
+  ])("ignores a testdata package that only %s imports", (_label, importer) => {
+    const result = diff(
+      { "a.go": PLAIN },
+      { "a.go": PLAIN, ...importer, "testdata/evil/e.go": evil }
+    );
+
+    expect(result.newUses).toEqual([]);
+  });
+
+  it.each(["testdata/evil/e_test.go", "testdata/evil/_e.go", "testdata/evil/.e.go"])(
+    "skips %s in an imported testdata directory",
+    (path) => {
+      const result = diff(
+        { "main/main.go": PLAIN },
+        { "main/main.go": importsEvil, "testdata/evil/e.go": PLAIN, [path]: evil }
+      );
+
+      expect(result.newUses).toEqual([]);
+    }
+  );
+
+  it("reports a native file in an imported testdata directory", () => {
+    const result = diff(
+      { "main/main.go": PLAIN },
+      { "main/main.go": importsEvil, "testdata/evil/e.go": PLAIN, "testdata/evil/x.s": "TEXT" }
+    );
+
+    expect(result.newNative).toEqual(["testdata/evil/x.s"]);
+  });
+
+  it("ignores a native file in a subdirectory of an imported testdata directory", () => {
+    const result = diff(
+      { "main/main.go": PLAIN },
+      { "main/main.go": importsEvil, "testdata/evil/e.go": PLAIN, "testdata/evil/sub/x.s": "TEXT" }
+    );
+
+    expect(result.newNative).toEqual([]);
+  });
+
+  it("reads a testdata package that the old version imported as part of the old module", () => {
+    const result = diff(
+      { "main/main.go": importsEvil, "testdata/evil/e.go": importing("net") },
+      { "main/main.go": PLAIN, "a.go": importing("net") }
+    );
+
+    expect(result.newUses).toEqual([]);
   });
 });
 

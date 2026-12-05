@@ -3,11 +3,18 @@ import { parser } from "@lezer/go";
 import { addHosts } from "./hosts";
 import { Capability } from "./python";
 
+// Stands in the imports of a file that imports `os` and uses `os.StartProcess`, which runs a
+// command without any other import.
+const START_PROCESS = "os.StartProcess";
+const START_PROCESS_IDENTIFIER = /\bStartProcess\b/;
 const IMPORT_CAPABILITIES = new Map<string, Capability>([
   ["os/exec", "process"],
   ["syscall", "process"],
   ["golang.org/x/sys/unix", "process"],
   ["golang.org/x/sys/windows", "process"],
+  ["golang.org/x/sys/plan9", "process"],
+  ["golang.org/x/sys/execabs", "process"],
+  [START_PROCESS, "process"],
   ["plugin", "dynamic code"],
   ["unsafe", "unsafe memory"],
   ["C", "native code"],
@@ -50,20 +57,28 @@ const CLOSE_PAREN = /\)/y;
 const BYTE_ORDER_MARK = "\uFEFF";
 
 /**
- * Imports that make a package able to run commands. A package with an `init()` function and one
- * of these imports can run a command as soon as it loads.
+ * Imports that make a package able to run commands, and `os.StartProcess`, which stands for a
+ * file that imports `os` and uses `StartProcess`. A package with an `init()` function and one of
+ * these can run a command as soon as it loads.
  */
 export const RUNS_COMMANDS: ReadonlySet<string> = new Set([
   "os/exec",
   "syscall",
   "golang.org/x/sys/unix",
   "golang.org/x/sys/windows",
+  "golang.org/x/sys/plan9",
+  "golang.org/x/sys/execabs",
   "plugin",
+  "C",
+  START_PROCESS,
 ]);
 
 /** What a scan finds in one Go source file. */
 export interface GoFileScan {
-  /** Import paths as the Go compiler reads them, such as `os/exec`, `unsafe` or `C`. */
+  /**
+   * Import paths as the Go compiler reads them, such as `os/exec`, `unsafe` or `C`. Also
+   * `os.StartProcess` when the file imports `os` and holds the identifier `StartProcess`.
+   */
   imports: Set<string>;
   /** True when the file declares a top-level function named `init`. */
   init: boolean;
@@ -183,8 +198,17 @@ export function scanGoFile(source: string): GoFileScan {
  * The import paths of one Go source file, read like `go/parser` in `ImportsOnly` mode without a
  * parse: the package clause, then the import declarations, with comments skipped between tokens.
  * Reading stops at the first token that does not belong there and returns the paths read so far.
+ * Also returns `os.StartProcess` when the file imports `os` and holds the identifier
+ * `StartProcess` anywhere in its text.
  */
 export function scanGoImports(source: string): Set<string> {
+  const imports = readImports(source);
+  if (imports.has("os") && START_PROCESS_IDENTIFIER.test(source)) imports.add(START_PROCESS);
+  return imports;
+}
+
+/** Reads the package clause and the import declarations of `source`. */
+function readImports(source: string): Set<string> {
   const imports = new Set<string>();
   let position = source.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK.length : 0;
 

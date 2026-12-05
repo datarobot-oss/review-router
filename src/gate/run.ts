@@ -6,6 +6,7 @@ import { decideGate, GateDecision } from "./decide";
 import { Enrollment, loadEnrollment } from "./enroll";
 import { GateAppMismatchError } from "./errors";
 import { collectFacts, currentHead } from "./facts";
+import { describeAdvisories } from "./advisories";
 import { describeDependencyDiffs } from "./package-diff";
 
 const PULL_ACTIONS = new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
@@ -167,14 +168,19 @@ async function gatePull(
     const { dependencies } = found.facts;
     const details =
       !queueSha && dependencies.length > 0
-        ? () =>
-            describeDependencyDiffs(
-              octokit,
-              owner,
-              repo,
-              { baseSha: found.baseSha, headSha: found.facts.headSha, files: found.facts.files },
-              dependencies
-            )
+        ? async () => {
+            const sections = [
+              describeAdvisories(dependencies),
+              await describeDependencyDiffs(
+                octokit,
+                owner,
+                repo,
+                { baseSha: found.baseSha, headSha: found.facts.headSha, files: found.facts.files },
+                dependencies
+              ),
+            ].filter((section) => section !== undefined);
+            return sections.length > 0 ? sections.join("\n\n") : undefined;
+          }
         : undefined;
     const posted = await postGateCheck(
       octokit,

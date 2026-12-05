@@ -1,7 +1,9 @@
 import { Octokit } from "../types";
+import { addAdvisories } from "./advisories";
 import { addCompatibility } from "./compat";
 import { CommitFacts, DEPENDABOT_LOGIN, GateFacts, ReviewFacts } from "./decide";
 import { parseDependencies } from "./dependabot";
+import { publicModulePaths } from "./package-diff/go-visibility";
 
 // The pull request commits and files endpoints stop listing at these counts.
 const MAX_COMMITS = 250;
@@ -105,7 +107,10 @@ export interface CollectOptions {
   fetchCompatibility?: boolean;
 }
 
-/** Reads everything the decision needs. Throws when a list is cut short or a call fails. */
+/**
+ * Reads everything the decision needs, with the OSV advisories of the dependencies Dependabot
+ * lists. Throws when a list is cut short or a GitHub call fails.
+ */
 export async function collectFacts(
   octokit: Octokit,
   owner: string,
@@ -152,6 +157,11 @@ export async function collectFacts(
         )
       : [];
   if (options.fetchCompatibility) dependencies = await addCompatibility(dependencies);
+  if (dependencies.length > 0) {
+    dependencies = await addAdvisories(dependencies, {
+      publicGoModules: (paths) => publicModulePaths(octokit, paths),
+    });
+  }
 
   const cache = new Map<string, boolean>();
   const reviews: ReviewFacts[] = [];

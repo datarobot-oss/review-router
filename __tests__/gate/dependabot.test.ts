@@ -281,6 +281,30 @@ describe("evaluateDependencies with the defaults", () => {
     expect(verdict([dep({ dependencyType: "" })]).ok).toBe(false);
   });
 
+  it("sends a version that OSV lists as malicious to a person, and names the advisory", () => {
+    const result = verdict([
+      dep({ name: "evil", version: "1.0.1", advisories: ["GHSA-xxxx-yyyy-zzzz", "MAL-2025-1"] }),
+    ]);
+    expect(result.ok).toBe(false);
+    expect(failed(result)).toBe("`evil`: OSV lists 1.0.1 as malicious (MAL-2025-1).");
+  });
+
+  it("sends a pull request with more dependencies than the OSV check covers to a person", () => {
+    const many = Array.from({ length: 101 }, (_, i) => dep({ name: `p${i}` }));
+
+    const result = verdict(many);
+
+    expect(result.ok).toBe(false);
+    expect(failed(result)).toBe(
+      "It updates 101 dependencies, more than the 100 that the OSV check covers."
+    );
+    expect(verdict(many.slice(0, 100)).ok).toBe(true);
+  });
+
+  it("passes a version with known vulnerabilities only", () => {
+    expect(verdict([dep({ advisories: ["GHSA-6757-jp84-gxfx", "PYSEC-2021-142"] })]).ok).toBe(true);
+  });
+
   it("needs every dependency of a group to pass, and names the one that fails", () => {
     const result = verdict([dep(), dep({ name: "other", updateType: "major" })]);
     expect(result.ok).toBe(false);
@@ -439,6 +463,11 @@ describe("evaluateDependencies with rules", () => {
     const result = verdict([dep({ name: "cryptography", updateType: "major" })], body);
     expect(result.ok).toBe(false);
     expect(failed(result)).toContain("rule 2");
+  });
+
+  it("sends a malicious version to a person even when a rule passes it", () => {
+    const body = rule("dependency: pypdf", "action: pass");
+    expect(verdict([dep({ advisories: ["MAL-2025-1"] })], body).ok).toBe(false);
   });
 
   it("lets a human rule win over an earlier pass rule", () => {

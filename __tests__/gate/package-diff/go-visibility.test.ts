@@ -1,6 +1,7 @@
 import { GoModuleChange } from "../../../src/gate/package-diff/gosum";
 import {
   markPublicModules,
+  publicModulePaths,
   resetRepositoryLookups,
 } from "../../../src/gate/package-diff/go-visibility";
 import { Octokit } from "../../../src/types";
@@ -311,6 +312,37 @@ describe("markPublicModules", () => {
     const { octokit, get } = fakeOctokit();
 
     expect(await markPublicModules(octokit, [])).toEqual([]);
+    expect(get).not.toHaveBeenCalled();
+  });
+});
+
+describe("publicModulePaths", () => {
+  it("returns the paths that markPublicModules marks public", async () => {
+    const { octokit } = fakeOctokit({ "google/uuid": false, "corp/secret": true });
+
+    const paths = await publicModulePaths(octokit, [
+      "github.com/google/uuid",
+      "github.com/corp/secret",
+      "golang.org/x/net",
+      "corp.example/lib",
+    ]);
+
+    expect(paths).toEqual(new Set(["github.com/google/uuid", "golang.org/x/net"]));
+  });
+
+  it("classifies every path, past the fifty that markPublicModules takes at once", async () => {
+    const { octokit } = fakeOctokit(
+      Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`o/r${index}`, false]))
+    );
+    const paths = Array.from({ length: 60 }, (_, index) => `github.com/o/r${index}`);
+
+    expect(await publicModulePaths(octokit, paths)).toEqual(new Set(paths));
+  });
+
+  it("returns an empty set without a call", async () => {
+    const { octokit, get } = fakeOctokit();
+
+    expect(await publicModulePaths(octokit, [])).toEqual(new Set());
     expect(get).not.toHaveBeenCalled();
   });
 });

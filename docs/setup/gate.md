@@ -33,6 +33,7 @@ The family passes a pull request when all of these hold:
 - Every changed file, including the previous name of a renamed file, matches `allowed_paths`.
 - The pull request changes at most `max_changed_files` files.
 - Every dependency in the commit metadata passes the dependency settings and rules below. A grouped update passes only when each of its dependencies does. A commit whose metadata is missing or unreadable sends the whole pull request to a person.
+- No new version is one that OSV lists as malicious. See [Known advisories](#known-advisories).
 
 An account that pushes to the Dependabot branch moves the pull request to the approval rule. That includes a person, a merge commit from the **Update branch** button, and an automation that commits to the branch, such as a CI job that rebuilds generated files.
 
@@ -99,9 +100,18 @@ The gate decides each dependency in this order:
 
 The check summary names the rule that decided each dependency.
 
-Rules change the risk settings only. They never change who may be the author, the push history, the commit signatures, the `.github/` block, or `allowed_paths`.
+Rules change the risk settings only. They never change who may be the author, the push history, the commit signatures, the `.github/` block, `allowed_paths`, or the hold on a malicious version.
 
 A policy file with an error leaves the repository in the gate with no family. Approvals by a person still pass.
+
+### Known advisories
+
+For each pip, uv, npm or Go dependency of a Dependabot pull request, the gate asks [OSV](https://osv.dev) which advisories list the new version. OSV gathers the GitHub Advisory Database, the advisory databases of PyPI and Go, and the OpenSSF malicious packages feed.
+
+- A new version with a malicious package advisory, an ID that starts with `MAL-`, goes to a person whatever the rules say. The check summary names the advisory.
+- A known vulnerability doesn't change the decision. The details of the `Bouncer` result list the advisory IDs of each new version. To block a pull request on a vulnerability, use the [dependency review action](https://github.com/actions/dependency-review-action).
+
+The gate sends one request per pull request, with the name, ecosystem and new version of at most 100 dependencies. A pull request that updates more than 100 dependencies goes to a person. It sends a Go module only when the Go diff counts it as public (see [Package diff](#package-diff)). The names of pip, uv and npm packages reach OSV even when they come from a private index or registry. A failed or slow request counts as no advisory: the decision goes on without it, and the details list the dependencies that weren't checked. After 3 failed requests in a row the gate stops asking for the rest of the run, and it never follows a redirect.
 
 ### Package diff
 
@@ -181,7 +191,7 @@ Every run of the Review Router App and the Gate App draws on the API budget of i
 | More than 20 repositories or users, without Enterprise | 5,000, plus 50 per repository or user above 20, up to 12,500 |
 | GitHub Enterprise Cloud                                | 15,000                                                       |
 
-A scheduled run uses about 10 calls plus 10 per open pull request, and doesn't start when less than 20% of the budget remains. The Go diff adds up to 20 `go.sum` reads and up to 50 repository lookups to each pull request whose result is new. A repository that appears more than once in a run costs one lookup. The gate sweep checks the budget again after every 25 pull requests and stops at the same threshold. It starts one batch further along each hour, so a pull request it skipped comes up within a few runs. Event-driven runs share the budget. The table shows how many open pull requests one hourly schedule handles. The estimates come from the code, not from measurements.
+A scheduled run uses about 10 calls plus 10 per open pull request, and doesn't start when less than 20% of the budget remains. The Go diff adds up to 20 `go.sum` reads and up to 50 repository lookups to each pull request whose result is new. The OSV check looks up the repository of each Go dependency, up to 100, and shares the answers with the Go diff. A repository that appears more than once in a run costs one lookup. The gate sweep checks the budget again after every 25 pull requests and stops at the same threshold. It starts one batch further along each hour, so a pull request it skipped comes up within a few runs. Event-driven runs share the budget. The table shows how many open pull requests one hourly schedule handles. The estimates come from the code, not from measurements.
 
 | Budget | Scheduled sweep alone | Leaving half of the budget for event-driven runs |
 | ------ | --------------------- | ------------------------------------------------ |

@@ -35,7 +35,7 @@ export interface GateFacts {
   /** Everyone who pushed to the head branch, from the repository's push history. */
   pushers: string[];
   commits: CommitFacts[];
-  /** The dependencies Dependabot lists, with scores when the policy needs them. Empty for other authors. */
+  /** The dependencies Dependabot lists, with their OSV advisories and, when the policy needs them, scores. Empty for other authors. */
   dependencies: DependencyFacts[];
   reviews: ReviewFacts[];
 }

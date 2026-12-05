@@ -96,15 +96,35 @@ describe("diffModules capability imports", () => {
     expect(result.newUses).toEqual([]);
   });
 
-  it("reports a use as not new to the package when a file of the old version was not read", () => {
+  it("reports a use as not new to the package when a changed file of the old version was not read", () => {
     const result = diff(
       { "big.go": sized(PLAIN, OVER_FILE_LIMIT) },
-      { "big.go": sized(PLAIN, OVER_FILE_LIMIT), "b.go": importing("net") }
+      { "big.go": sized("package m\nvar x = 1\n", OVER_FILE_LIMIT), "b.go": importing("net") }
     );
 
     expect(result.newUses).toEqual([
       { use: "net", capability: "network", files: ["b.go"], newToPackage: false },
     ]);
+  });
+
+  it("ignores a capability that an unchanged file over 10 MiB imports", () => {
+    const big = sized(importing("net"), OVER_FILE_LIMIT);
+
+    const result = diff(
+      { "big.go": big, "a.go": PLAIN },
+      { "big.go": big, "a.go": importing("net") }
+    );
+
+    expect(result.newUses).toEqual([]);
+  });
+
+  it("ignores a capability that a removed file over 10 MiB imported", () => {
+    const result = diff(
+      { "gone.go": sized(importing("net"), OVER_FILE_LIMIT) },
+      { "b.go": importing("net") }
+    );
+
+    expect(result.newUses).toEqual([]);
   });
 });
 
@@ -212,6 +232,24 @@ describe("diffModules code facts", () => {
     expect(result.newNative).toEqual(["lib/a.F", "lib/libm.a", "new.c", "z.S"]);
   });
 
+  it.each(["testdata/x.s", "pkg/testdata/x.s", "_x.s", ".x.s", "pkg/_x.s"])(
+    "ignores the native file %s",
+    (path) => {
+      const result = diff({ "a.go": PLAIN }, { "a.go": PLAIN, [path]: "TEXT" });
+
+      expect(result.newNative).toEqual([]);
+    }
+  );
+
+  it.each(["_tools/x.s", ".cache/x.s", "testdata.s", "mytestdata/x.s"])(
+    "reports the native file %s",
+    (path) => {
+      const result = diff({ "a.go": PLAIN }, { "a.go": PLAIN, [path]: "TEXT" });
+
+      expect(result.newNative).toEqual([path]);
+    }
+  );
+
   it("reports new hosts in sorted order, leaving out hosts that the old versions had", () => {
     const result = diff(
       { "a.go": 'package m\nvar u = "https://old.site.dev"\n', "b.go": PLAIN },
@@ -262,7 +300,15 @@ describe("diffModules file selection", () => {
       beforeEachFile
     );
 
-    expect(beforeEachFile).toHaveBeenCalledTimes(4);
+    expect(beforeEachFile).toHaveBeenCalledTimes(3);
+  });
+
+  it("never calls the caller for a removed file", () => {
+    const beforeEachFile = jest.fn();
+
+    diff({ "gone.go": importing("net") }, {}, beforeEachFile);
+
+    expect(beforeEachFile).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -352,6 +398,15 @@ describe("diffModules files not read", () => {
     expect(after.text).not.toHaveBeenCalledWith("big.go");
   });
 
+  it("never reads the old version of a changed file over 10 MiB", () => {
+    const before = moduleZip({ "big.go": sized(PLAIN, OVER_FILE_LIMIT) });
+    const after = moduleZip({ "big.go": "package m\nvar x = 1\n" });
+
+    diffModules(before, after);
+
+    expect(before.text).not.toHaveBeenCalled();
+  });
+
   it("reads a file of exactly 10 MiB", () => {
     const result = diff(undefined, { "a.go": sized(importing("net"), MAX_READ_BYTES) });
 
@@ -359,13 +414,36 @@ describe("diffModules files not read", () => {
     expect(result.newUses.map((use) => use.use)).toEqual(["net"]);
   });
 
-  it("names the files over 10 MiB of both versions in sorted order", () => {
+  it("names a changed file over 10 MiB in either version, in sorted order", () => {
     const result = diff(
-      { "b.go": sized(PLAIN, OVER_FILE_LIMIT) },
-      { "c.go": sized(PLAIN, OVER_FILE_LIMIT), "a.go": sized(PLAIN, OVER_FILE_LIMIT) }
+      { "c.go": sized(PLAIN, OVER_FILE_LIMIT), "b.go": sized(PLAIN, OVER_FILE_LIMIT) },
+      {
+        "c.go": "package m\nvar x = 1\n",
+        "b.go": sized("package m\nvar x = 1\n", OVER_FILE_LIMIT),
+        "a.go": sized(PLAIN, OVER_FILE_LIMIT),
+      }
     );
 
     expect(result.notRead).toEqual(["a.go", "b.go", "c.go"]);
+  });
+
+  it("does not name an unchanged or removed file over 10 MiB", () => {
+    const big = sized(PLAIN, OVER_FILE_LIMIT);
+
+    const result = diff({ "big.go": big, "gone.go": big }, { "big.go": big });
+
+    expect(result.notRead).toEqual([]);
+  });
+
+  it("reads the imports of an unchanged file over 10 MiB, so it enables the init rule", () => {
+    const big = sized(importing("syscall"), OVER_FILE_LIMIT);
+
+    const result = diff(
+      { "x/a.go": PLAIN, "x/big.go": big },
+      { "x/a.go": "package m\nfunc init() {}\n", "x/big.go": big }
+    );
+
+    expect(result.newInits).toEqual(["x/a.go"]);
   });
 
   it("names a file whose scan throws and goes on with the other files", () => {
@@ -381,7 +459,7 @@ describe("diffModules files not read", () => {
 
     expect(result.notRead).toEqual(["bad.go"]);
     expect(result.newUses).toEqual([
-      { use: "net", capability: "network", files: ["ok.go"], newToPackage: false },
+      { use: "net", capability: "network", files: ["ok.go"], newToPackage: true },
     ]);
   });
 
@@ -400,6 +478,20 @@ describe("diffModules files not read", () => {
     expect(result.notRead).toEqual(["bad.go"]);
     expect(result.newUses).toEqual([
       { use: "net", capability: "network", files: ["a.go"], newToPackage: false },
+    ]);
+  });
+
+  it("names a removed file whose imports scan throws", () => {
+    jest.spyOn(golang, "scanGoImports").mockImplementation((source) => {
+      if (source.includes(CRASH)) throw new RangeError("Maximum call stack size exceeded");
+      return scanGoImports(source);
+    });
+
+    const result = diff({ "gone.go": `${PLAIN}${CRASH}\n` }, { "b.go": importing("net") });
+
+    expect(result.notRead).toEqual(["gone.go"]);
+    expect(result.newUses).toEqual([
+      { use: "net", capability: "network", files: ["b.go"], newToPackage: false },
     ]);
   });
 
@@ -443,7 +535,7 @@ describe("diffModules for a module new to the lockfile", () => {
 
     expect(result).toEqual({
       isNew: true,
-      newUses: [{ use: "os/exec", capability: "process", files: ["x/a.go"], newToPackage: false }],
+      newUses: [{ use: "os/exec", capability: "process", files: ["x/a.go"], newToPackage: true }],
       newInits: ["x/a.go"],
       newLinkname: ["x/a.go"],
       newNative: ["x/b.c"],

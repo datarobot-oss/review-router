@@ -41,7 +41,7 @@ export interface GoDiff {
   /**
    * Capability imports that no file of the old version has, with the changed files of the new
    * version that import them. `newToPackage` is true when every file of the old version was read.
-   * In a new module every capability import counts, and `newToPackage` is false.
+   * In a new module every capability import counts, and `newToPackage` is true.
    */
   newUses: NewUse[];
   /**
@@ -51,7 +51,10 @@ export interface GoDiff {
   newInits: string[];
   /** Changed files with a `//go:linkname` directive that the old version of the file lacked. */
   newLinkname: string[];
-  /** Files of the new version that go/build compiles or links, or that are prebuilt libraries. */
+  /**
+   * Files of the new version that go/build compiles or links, or that are prebuilt libraries,
+   * outside `testdata` and without a leading `_` or `.` in the file name.
+   */
   newNative: string[];
   /** Hosts in changed files that no old version of a changed file has. */
   newHosts: string[];
@@ -64,8 +67,8 @@ export interface GoDiff {
   /** The archive size in bytes of each version, 0 for a missing old version. */
   zipSize: [number, number];
   /**
-   * Files whose facts were not checked in at least one version: too large to read, or a read or
-   * scan that failed.
+   * Files whose facts were not checked in at least one version: a changed file over 10 MiB, or a
+   * read or scan that failed.
    */
   notRead: string[];
 }
@@ -74,23 +77,26 @@ function isDirectory(path: string): boolean {
   return path === "" || path.endsWith("/");
 }
 
-/** True for a `.go` file that goes into a build: not a test, not in `testdata`, not hidden. */
-function isGoSource(path: string): boolean {
+/** True for a file that a build can use: not in `testdata`, not named with a leading `_` or `.`. */
+function isBuildFile(path: string): boolean {
   const elements = path.split("/");
   const name = elements[elements.length - 1];
   return (
-    name.endsWith(".go") &&
-    !name.endsWith("_test.go") &&
+    !isDirectory(path) &&
     !name.startsWith("_") &&
     !name.startsWith(".") &&
     !elements.includes("testdata")
   );
 }
 
+function isGoSource(path: string): boolean {
+  return isBuildFile(path) && path.endsWith(".go") && !path.endsWith("_test.go");
+}
+
 function isNative(path: string): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
-  return dot >= 0 && NATIVE_EXTENSIONS.has(name.slice(dot));
+  return isBuildFile(path) && dot >= 0 && NATIVE_EXTENSIONS.has(name.slice(dot));
 }
 
 /** The directory of a path with its trailing slash, or an empty string at the module root. */
@@ -99,13 +105,11 @@ function directoryOf(path: string): string {
 }
 
 function goSources(zip: ModuleZip | undefined): ModuleFiles {
-  return new Map(
-    [...(zip?.files ?? [])].filter(([path]) => !isDirectory(path) && isGoSource(path))
-  );
+  return new Map([...(zip?.files ?? [])].filter(([path]) => isGoSource(path)));
 }
 
-function tooLarge(files: ModuleFiles): string[] {
-  return [...files].filter(([, file]) => file.size > MAX_READ_BYTES).map(([path]) => path);
+function isTooLarge(file: { size: number } | undefined): boolean {
+  return file !== undefined && file.size > MAX_READ_BYTES;
 }
 
 function union<T>(sets: Iterable<Set<T>>): Set<T> {
@@ -136,11 +140,11 @@ function read<T>(
 /**
  * Compares two versions of a Go module, or lists what a new module holds when `before` is
  * undefined. Reads the `.go` files that a build compiles, without running any of their code.
- * Scans in full the files of `after` that are new or differ from `before`, their old versions,
- * and the files that `after` removes. Reads only the imports of unchanged files. Skips a file
- * over 10 MiB, and names it and any file that fails to read or scan in `notRead`. Calls
- * `beforeEachFile`, when given, before each full scan, so the caller can stop the diff by
- * throwing. Throws what `beforeEachFile` throws.
+ * Scans in full the files of `after` that are new or differ from `before`, and their old
+ * versions. Reads only the imports of unchanged files and of files that `after` removes. Skips a
+ * changed file over 10 MiB in either version, and names it and any file that fails to read or
+ * scan in `notRead`. Calls `beforeEachFile`, when given, before each full scan, so the caller can
+ * stop the diff by throwing. Throws what `beforeEachFile` throws.
  */
 export function diffModules(
   before: ModuleZip | undefined,
@@ -149,12 +153,12 @@ export function diffModules(
 ): GoDiff {
   const oldFiles = goSources(before);
   const newFiles = goSources(after);
-  const unreadOld = new Set(tooLarge(oldFiles));
-  const unreadNew = new Set(tooLarge(newFiles));
   const changed = [...newFiles]
     .filter(([path, file]) => oldFiles.get(path)?.sha256 !== file.sha256)
     .map(([path]) => path);
   const changedSet = new Set(changed);
+  const unreadOld = new Set(changed.filter((path) => isTooLarge(oldFiles.get(path))));
+  const unreadNew = new Set(changed.filter((path) => isTooLarge(newFiles.get(path))));
 
   const scanInFull = (zip: ModuleZip, path: string, unread: Set<string>) => {
     beforeEachFile?.();
@@ -169,9 +173,8 @@ export function diffModules(
 
   const oldScans = new Map<string, GoFileScan>();
   if (before) {
-    for (const path of oldFiles.keys()) {
-      const unchanged = newFiles.has(path) && !changedSet.has(path);
-      if (unreadOld.has(path) || unchanged) continue;
+    for (const path of changed.filter((changedPath) => oldFiles.has(changedPath))) {
+      if (unreadOld.has(path)) continue;
       const scan = scanInFull(before, path, unreadOld);
       if (scan) oldScans.set(path, scan);
     }
@@ -179,17 +182,27 @@ export function diffModules(
 
   const unchangedImports = new Map<string, Set<string>>();
   for (const path of newFiles.keys()) {
-    if (changedSet.has(path) || unreadNew.has(path)) continue;
+    if (changedSet.has(path)) continue;
     const imports = read(after, path, unreadNew, scanGoImports);
     if (imports) unchangedImports.set(path, imports);
     else unreadOld.add(path);
   }
 
+  const removedImports = new Map<string, Set<string>>();
+  if (before) {
+    for (const path of oldFiles.keys()) {
+      if (newFiles.has(path)) continue;
+      const imports = read(before, path, unreadOld, scanGoImports);
+      if (imports) removedImports.set(path, imports);
+    }
+  }
+
   const oldImports = union([
     ...[...oldScans.values()].map((scan) => scan.imports),
     ...unchangedImports.values(),
+    ...removedImports.values(),
   ]);
-  const newToPackage = before !== undefined && unreadOld.size === 0;
+  const newToPackage = unreadOld.size === 0;
   const uses = new Map<string, NewUse>();
   for (const [path, scan] of newScans) {
     for (const imported of scan.imports) {

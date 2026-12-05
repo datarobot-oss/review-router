@@ -3,11 +3,12 @@ import { parser } from "@lezer/go";
 import { addHosts } from "./hosts";
 import { Capability } from "./python";
 
-// Added to the imports of a file that imports `os` and mentions `StartProcess`. `os.StartProcess`
+// Added to the imports of a file that imports `os` and uses `StartProcess`. `os.StartProcess`
 // runs a command with no other import.
 const START_PROCESS = "os.StartProcess";
-const START_PROCESS_IDENTIFIER = /\bStartProcess\b/;
 const START_PROCESS_NAME = "StartProcess";
+// The opener of a comment, a string or a rune literal, or the identifier `StartProcess`.
+const OPENER_OR_START_PROCESS = /\/\/|\/\*|["`']|\bStartProcess\b/g;
 const DOT_IMPORT = ".";
 const BLANK_IMPORT = "_";
 const IMPORT_CAPABILITIES = new Map<string, Capability>([
@@ -80,7 +81,8 @@ export const RUNS_COMMANDS: ReadonlySet<string> = new Set([
 export interface GoFileScan {
   /**
    * Import paths as the Go compiler reads them, such as `os/exec`, `unsafe` or `C`. Also
-   * `os.StartProcess` when the file imports `os` and holds the identifier `StartProcess`.
+   * `os.StartProcess` when the file imports `os` and holds the identifier `StartProcess` outside
+   * comments, strings and rune literals.
    */
   imports: Set<string>;
   /**
@@ -307,12 +309,53 @@ export function scanGoFile(source: string): GoFileScan {
  * Lezer parser: the package clause, then the import declarations, with comments skipped between
  * tokens. Reading stops at the first token that does not belong there and returns the paths read so
  * far. Also returns `os.StartProcess` when the file imports `os` and holds the identifier
- * `StartProcess` anywhere in its text.
+ * `StartProcess` outside comments, strings and rune literals.
  */
 export function scanGoImports(source: string): Set<string> {
   const imports = readImports(source);
-  if (imports.has("os") && START_PROCESS_IDENTIFIER.test(source)) imports.add(START_PROCESS);
+  if (imports.has("os") && hasStartProcess(source)) imports.add(START_PROCESS);
   return imports;
+}
+
+/**
+ * The index after the comment, string or rune literal that starts at `start` with `opener`. One
+ * that has no end stops at the end of its line, or of the text for a block comment and a raw
+ * string.
+ */
+function endOfLiteral(source: string, start: number, opener: string): number {
+  if (opener === "//") {
+    const end = source.indexOf("\n", start);
+    return end < 0 ? source.length : end;
+  }
+  if (opener === "/*" || opener === "`") {
+    const closer = opener === "`" ? "`" : "*/";
+    const end = source.indexOf(closer, start + opener.length);
+    return end < 0 ? source.length : end + closer.length;
+  }
+  for (let index = start + 1; index < source.length; index++) {
+    const char = source[index];
+    if (char === opener) return index + 1;
+    if (char === "\n") return index;
+    if (char === "\\" && source[index + 1] !== "\n") index++;
+  }
+  return source.length;
+}
+
+/**
+ * True when `source` holds the identifier `StartProcess` outside comments, strings and rune
+ * literals. Reads each character once.
+ */
+function hasStartProcess(source: string): boolean {
+  OPENER_OR_START_PROCESS.lastIndex = 0;
+  for (
+    let match = OPENER_OR_START_PROCESS.exec(source);
+    match;
+    match = OPENER_OR_START_PROCESS.exec(source)
+  ) {
+    if (match[0] === START_PROCESS_NAME) return true;
+    OPENER_OR_START_PROCESS.lastIndex = endOfLiteral(source, match.index, match[0]);
+  }
+  return false;
 }
 
 /** Reads the package clause and the import declarations of `source`. */

@@ -92,7 +92,30 @@ describe.each([
       "a call through an alias",
       'package p\nimport o "os"\nfunc f() { o.StartProcess("sh", nil, nil) }\n',
     ],
-    ["a mention in a comment", 'package p\nimport "os"\n// StartProcess\n'],
+    [
+      "a call after a line comment that names it",
+      'package p\nimport "os"\n// StartProcess runs a command\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
+    [
+      "a call after a block comment that holds a quote",
+      'package p\nimport "os"\n/* the " in StartProcess */\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
+    [
+      "a call after a string that holds a comment opener",
+      'package p\nimport "os"\nvar s = "/*"\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
+    [
+      "a call after a string that ends in an escaped backslash",
+      'package p\nimport "os"\nvar s = "\\\\"; var _, _ = os.StartProcess("sh", nil, nil)\n',
+    ],
+    [
+      "a call after a rune literal that holds a quote",
+      'package p\nimport "os"\nvar q = \'"\'; var _, _ = os.StartProcess("sh", nil, nil)\n',
+    ],
+    [
+      "a call after a raw string that holds a comment opener",
+      'package p\nimport "os"\nvar s = `//`\nfunc f() { os.StartProcess("sh", nil, nil) }\n',
+    ],
   ])("reports it for a file that imports os and has %s", (_label, source) => {
     expect([...importsOf(source)]).toEqual(["os", "os.StartProcess"]);
   });
@@ -108,8 +131,43 @@ describe.each([
     ],
     ["a longer identifier", 'package p\nimport "os"\nfunc f() { os.StartProcessLater() }\n'],
     ["a prefixed identifier", 'package p\nimport "os"\nfunc f() { MyStartProcess() }\n'],
+    ["a mention in a line comment", 'package p\nimport "os"\n// StartProcess\n'],
+    ["a mention in a block comment", 'package p\nimport "os"\n/* StartProcess\nmore */\n'],
+    ["a mention in an interpreted string", 'package p\nimport "os"\nvar s = "StartProcess"\n'],
+    [
+      "a mention after an escaped quote in a string",
+      'package p\nimport "os"\nvar s = "a\\"StartProcess"\n',
+    ],
+    ["a mention in a raw string", 'package p\nimport "os"\nvar s = `a\nStartProcess`\n'],
+    [
+      "a mention in a line comment after a rune literal",
+      "package p\nimport \"os\"\nvar r = 'a' // StartProcess\n",
+    ],
   ])("does not report it for %s", (_label, source) => {
     expect([...importsOf(source)]).not.toContain("os.StartProcess");
+  });
+});
+
+describe("scanGoImports os.StartProcess in a large file", () => {
+  it("finds a call after many comments and strings in linear time", () => {
+    const filler = '/* " StartProcess */ var s = "// StartProcess" // \' StartProcess\n';
+    const source = `package p\nimport "os"\n${filler.repeat(70_000)}var _, _ = os.StartProcess("sh", nil, nil)\n`;
+
+    const started = Date.now();
+    const imports = scanGoImports(source);
+
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect([...imports]).toEqual(["os", "os.StartProcess"]);
+  });
+
+  it("finds nothing in a file of unterminated strings and comments in linear time", () => {
+    const source = `package p\nimport "os"\n${'var s = "StartProcess\n'.repeat(200_000)}/* StartProcess`;
+
+    const started = Date.now();
+    const imports = scanGoImports(source);
+
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect([...imports]).toEqual(["os"]);
   });
 });
 

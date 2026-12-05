@@ -505,6 +505,28 @@ describe("diffModules imported testdata", () => {
   });
 });
 
+describe("diffModules os.StartProcess", () => {
+  const commentOnly = 'package m\nimport "os"\n// StartProcess is not called here\n';
+  const call = 'package m\nimport "os"\nfunc f() { os.StartProcess("sh", nil, nil) }\n';
+
+  it("reports a call that a file with only a comment about it in the old version hides", () => {
+    const result = diff(
+      { "a.go": commentOnly, "b.go": PLAIN },
+      { "a.go": commentOnly, "b.go": call }
+    );
+
+    expect(result.newUses).toEqual([
+      { use: "os.StartProcess", capability: "process", files: ["b.go"], newToPackage: true },
+    ]);
+  });
+
+  it("ignores a file that only names it in a comment", () => {
+    const result = diff({ "a.go": PLAIN }, { "a.go": commentOnly });
+
+    expect(result.newUses).toEqual([]);
+  });
+});
+
 describe("diffModules code facts", () => {
   it("reports a new go:linkname directive in sorted order", () => {
     const linkname = 'package m\nimport _ "unsafe"\n//go:linkname now runtime.nanotime\n';

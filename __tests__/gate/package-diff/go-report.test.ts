@@ -610,6 +610,19 @@ describe("describeGoDiffs", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["an invalid new version", { previous: "v1.0.0", version: "v1.1" }],
+    ["an invalid previous version", { previous: "1.0", version: "v1.1.0" }],
+    ["an invalid version of a module new to the build", { version: "latest" }],
+  ])("makes no request for a module with %s", async (_case, versions) => {
+    const fetchFn = fakeProxy([]);
+
+    const report = await describeGoDiffs([change({ path: "a.io/pkg", ...versions })], { fetchFn });
+
+    expect(report).toContain("Not checked: `The version is not a valid Go module version.`");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("renders a version that holds markdown inside a code span", async () => {
     const fetchFn = fakeProxy([]);
     const crafted = "v1.0.0 [x](https://evil.example)";
@@ -632,10 +645,7 @@ describe("describeGoDiffs", () => {
     expect(report).toContain(
       "### `a.io/fresh` `v1.0.0 [x](https://evil.example)`, new\n\nNot checked:"
     );
-    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
-      "https://proxy.golang.org/a.io/pkg/@v/v1.0.0.zip",
-      "https://proxy.golang.org/a.io/old/@v/v1.0.0.zip",
-    ]);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it("keeps a crafted file name on one line", async () => {

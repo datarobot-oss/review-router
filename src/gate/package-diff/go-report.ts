@@ -1,6 +1,6 @@
 import { byteSize, code, count, listed, notChecked, plural, startClock } from "./format";
 import { diffModules, GoDiff, hasGoFacts } from "./go-diff";
-import { fetchModuleZip, isModuleVersion } from "./go-proxy";
+import { assertProxyRequest, fetchModuleZip, isModuleVersion } from "./go-proxy";
 import { ModuleZip, openModuleZip } from "./go-zip";
 import { GoModuleChange } from "./gosum";
 import { FetchFn } from "./pypi";
@@ -111,6 +111,8 @@ async function describeChange(
   checkTime: () => void
 ): Promise<GoDiff> {
   const { path, version, previous } = change;
+  assertProxyRequest(path, version);
+  if (previous !== undefined) assertProxyRequest(path, previous);
   const [before, after] = await Promise.all([
     previous === undefined ? undefined : download(path, previous, change.previousHash, fetchFn),
     download(path, version, change.hash, fetchFn),
@@ -123,10 +125,12 @@ async function describeChange(
  * version, from the module zips on proxy.golang.org. Checks each zip against its `go.sum` hash.
  * Takes the first MAX_MODULES changes in input order and counts the rest as not checked. Of those,
  * checks the ones whose `public` is true, and lists the others as possibly private without
- * requesting them. A change with `hashConflict` gets that as its reason, without a download. Once the time limit shared with the Python and npm diffs has passed, the module
- * in progress and each later public module get the time limit as their reason. Returns markdown for
- * the check details, or undefined when the list is empty. Never throws: a module that can't be
- * checked gets its reason instead.
+ * requesting them. A change with `hashConflict` gets that as its reason, without a download. So
+ * does a change whose path or version, new or previous, `assertProxyRequest` rejects. Once the time
+ * limit shared with the Python and npm diffs has passed, the module in progress and each later
+ * public module get the time limit as their reason. Returns markdown for the check details, or
+ * undefined when the list is empty. Never throws: a module that can't be checked gets its reason
+ * instead.
  */
 export async function describeGoDiffs(
   changes: GoModuleChange[],

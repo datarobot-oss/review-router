@@ -30,7 +30,8 @@ jobs:
           cache: npm
 
       - run: npm ci --ignore-scripts
-      - run: npm audit signatures
+      # The registry sometimes answers an attestation request with plain text instead of JSON.
+      - run: npm audit signatures || (sleep 15 && npm audit signatures)
       - run: npm run format:check
       - run: npm run lint
       - run: npm test

@@ -119,14 +119,14 @@ function unquote(body: string): string | undefined {
 }
 
 /**
- * The import path that a string literal names, as the Go compiler reads it: a raw string as it is
- * and an interpreted string with its escapes decoded. A string with an invalid escape keeps its
- * text. Returns undefined when `literal` has no closing quote.
+ * The import path that a string literal names, as the Go compiler reads it: a raw string without
+ * its carriage returns and an interpreted string with its escapes decoded. A string with an
+ * invalid escape keeps its text. Returns undefined when `literal` has no closing quote.
  */
 function importPath(literal: string): string | undefined {
   if (literal.length < 2 || !literal.endsWith(literal[0])) return undefined;
   const body = literal.slice(1, -1);
-  return literal.startsWith("`") ? body : (unquote(body) ?? body);
+  return literal.startsWith("`") ? body.replaceAll("\r", "") : (unquote(body) ?? body);
 }
 
 /** The import path of an `ImportSpec`, or undefined when it has no complete string. */
@@ -139,7 +139,8 @@ function specPath(spec: SyntaxNode, source: string): string | undefined {
  * Scans one Go source file without building or running it: its imports, whether it declares a
  * top-level `init()`, whether it has a `//go:linkname` directive, the hosts of URLs in its string
  * literals, and whether a string literal holds a long base64 run. A syntax error never becomes a
- * fact. The scan reports what it still finds around the error.
+ * fact. The scan reports what it still finds around the error. The imports are those of
+ * `scanGoImports` plus any the parser finds.
  */
 export function scanGoFile(source: string): GoFileScan {
   const scan: GoFileScan = {
@@ -174,6 +175,7 @@ export function scanGoFile(source: string): GoFileScan {
     },
   });
   if (hasError && INIT_DECLARATION.test(source)) scan.init = true;
+  for (const path of scanGoImports(source)) scan.imports.add(path);
   return scan;
 }
 

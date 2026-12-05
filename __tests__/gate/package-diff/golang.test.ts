@@ -54,6 +54,8 @@ describe("scanGoFile imports", () => {
     ["package p\nimport `plugin`\n", ["plugin"]],
     ['package p\nimport "C"\n', ["C"]],
     ['package p\nimport . "os/exec"\n', ["os/exec"]],
+    ['\uFEFFpackage p\nimport "os/exec"\n', ["os/exec"]],
+    ['package p/*\n*/import "os/exec"\n', ["os/exec"]],
     ['package p\nimport "net"\nimport "net"\nimport "syscall"\n', ["net", "syscall"]],
   ])("finds the imports in %j", (source, expected) => {
     expect([...scanGoFile(source).imports]).toEqual(expected);
@@ -226,6 +228,10 @@ describe("import path escapes", () => {
       expect(importsOf(`package p\nimport ${literal}\n`)).toEqual([expected]);
     });
 
+    it("drops the carriage returns of a raw string", () => {
+      expect(importsOf("package p\nimport `o\rs/exec`\n")).toEqual(["os/exec"]);
+    });
+
     it("keeps the escapes of a raw string as they are", () => {
       expect(importsOf("package p\nimport `os\\x2fexec`\n")).toEqual([String.raw`os\x2fexec`]);
     });
@@ -259,7 +265,8 @@ describe("scanGoImports", () => {
       'package p\n/*\nfunc x\n*/\nimport "os/exec"\n',
     ],
     ["line comments", '// header\npackage p // name\n// more\nimport "os/exec" // run\n'],
-    ["a byte order mark", '﻿package p\nimport "os/exec"\n'],
+    ["a byte order mark", '\uFEFFpackage p\nimport "os/exec"\n'],
+    ["a block comment that counts as a newline", 'package p/*\n*/import "os/exec"\n'],
     ["no space after the import keyword", 'package p\nimport"os/exec"\n'],
     ["a comment after the import keyword", 'package p\nimport /* c */ "os/exec"\n'],
   ])("reads the imports past %s", (_label, source) => {

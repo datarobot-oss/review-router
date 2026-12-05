@@ -1066,6 +1066,109 @@ describe("describeDependencyDiffs", () => {
     expect(getContent).not.toHaveBeenCalled();
   });
 
+  it("does not start the time limit for a Go dependency when no go.sum changed", async () => {
+    const files = { "base1:go.sum": "", "head1:go.sum": "" };
+    await describeDependencyDiffs(
+      fakeOctokit(files).octokit,
+      "o",
+      "r",
+      pull(["go.mod"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry(), now: () => 0 }
+    );
+    const { octokit, getContent } = fakeOctokit(files);
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry(), now: () => TIME_LIMIT_MS + 1 }
+    );
+
+    expect(getContent).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not start the time limit for an npm dependency when no lockfile changed and nothing moved", async () => {
+    const files = {
+      "base1:package-lock.json": lockfile({}),
+      "head1:package-lock.json": lockfile({}),
+    };
+    await describeDependencyDiffs(
+      fakeOctokit(files).octokit,
+      "o",
+      "r",
+      pull(["package.json"]),
+      [dep("a", "1.0.0", "1.0.0")],
+      { fetchFn: emptyRegistry(), now: () => 0 }
+    );
+    const { octokit, getContent } = fakeOctokit(files);
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["package-lock.json"]),
+      [dep("a", "1.0.0", "1.0.0")],
+      { fetchFn: emptyRegistry(), now: () => TIME_LIMIT_MS + 1 }
+    );
+
+    expect(getContent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["go.sum", goDep("golang.org/x/net", "v0.1.0", "v0.2.0"), ""],
+    ["package-lock.json", dep("a", "1.0.0", "1.1.0"), lockfile({})],
+  ])("reads one %s at a time, its base and head together", async (name, dependency, content) => {
+    const paths = ["a", "b", "c"].map((dir) => `${dir}/${name}`);
+    const { octokit, getContent } = fakeOctokit(
+      Object.fromEntries(
+        paths.flatMap((path) => [
+          [`base1:${path}`, content],
+          [`head1:${path}`, content],
+        ])
+      )
+    );
+    const serve = getContent.getMockImplementation()!;
+    let inFlight = 0;
+    let most = 0;
+    getContent.mockImplementation(async (params) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      try {
+        return await serve(params);
+      } finally {
+        inFlight--;
+      }
+    });
+
+    await describeDependencyDiffs(octokit, "o", "r", pull(paths), [dependency], {
+      fetchFn: emptyRegistry(),
+    });
+
+    expect(getContent).toHaveBeenCalledTimes(6);
+    expect(most).toBe(2);
+  });
+
+  it("gives each file read a timeout", async () => {
+    const { octokit, getContent } = fakeOctokit({ "base1:go.sum": "", "head1:go.sum": "" });
+
+    await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(getContent).toHaveBeenCalledWith(
+      expect.objectContaining({ request: { signal: expect.any(AbortSignal) } })
+    );
+  });
+
   it("looks up no repository once the time limit passes after the reads", async () => {
     let time = 0;
     const fetchFn = emptyRegistry();

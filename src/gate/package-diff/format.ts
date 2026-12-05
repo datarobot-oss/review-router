@@ -2,6 +2,9 @@
 // a run still ends well inside the 10-minute job timeout of the setup guide.
 const TIME_LIMIT_MS = 300_000;
 export const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
+// For one GitHub API request of the package diffs. A request that hangs must not hold the job
+// past its timeout.
+export const API_TIMEOUT_MS = 30_000;
 const KIB = 1024;
 const MIB = 1024 * KIB;
 const MAX_TEXT_CODE_POINTS = 300;

@@ -1,4 +1,5 @@
 import { Octokit } from "../../types";
+import { API_TIMEOUT_MS } from "./format";
 import { MAX_MODULES } from "./go-report";
 import { GoModuleChange } from "./gosum";
 
@@ -57,7 +58,11 @@ function githubRepository(path: string): [string, string] | undefined {
 
 async function isPublicRepository(octokit: Octokit, owner: string, repo: string): Promise<boolean> {
   try {
-    const { data } = await octokit.rest.repos.get({ owner, repo });
+    const { data } = await octokit.rest.repos.get({
+      owner,
+      repo,
+      request: { signal: AbortSignal.timeout(API_TIMEOUT_MS) },
+    });
     return data.private === false;
   } catch {
     return false;

@@ -5,6 +5,12 @@ import {
 } from "../../../src/gate/package-diff/go-visibility";
 import { Octokit } from "../../../src/types";
 
+const lookup = (owner: string, repo: string) => ({
+  owner,
+  repo,
+  request: { signal: expect.any(AbortSignal) },
+});
+
 const change = (path: string, overrides: Partial<GoModuleChange> = {}): GoModuleChange => ({
   path,
   version: "v1.2.0",
@@ -43,7 +49,7 @@ describe("markPublicModules", () => {
     const { octokit, get } = fakeOctokit({ "google/uuid": false });
 
     expect(await visibility(octokit, ["github.com/google/uuid"])).toEqual([true]);
-    expect(get).toHaveBeenCalledWith({ owner: "google", repo: "uuid" });
+    expect(get).toHaveBeenCalledWith(lookup("google", "uuid"));
   });
 
   it.each([
@@ -90,7 +96,7 @@ describe("markPublicModules", () => {
     ]);
 
     expect(result).toEqual([true, true]);
-    expect(get.mock.calls).toEqual([[{ owner: "Azure", repo: "azure-sdk-for-go" }]]);
+    expect(get.mock.calls).toEqual([[lookup("Azure", "azure-sdk-for-go")]]);
   });
 
   it("asks for an upper-case repository as written", async () => {
@@ -98,7 +104,7 @@ describe("markPublicModules", () => {
 
     await visibility(octokit, ["github.com/Azure/azure-sdk-for-go/sdk/azcore"]);
 
-    expect(get).toHaveBeenCalledWith({ owner: "Azure", repo: "azure-sdk-for-go" });
+    expect(get).toHaveBeenCalledWith(lookup("Azure", "azure-sdk-for-go"));
   });
 
   it("keeps a repository that fails marked private for every module in it", async () => {
@@ -166,7 +172,7 @@ describe("markPublicModules", () => {
     const { octokit, get } = fakeOctokit({ [`${owner}/${repo}`]: false });
 
     expect(await visibility(octokit, [path])).toEqual([true]);
-    expect(get).toHaveBeenCalledWith({ owner, repo });
+    expect(get).toHaveBeenCalledWith(lookup(owner, repo));
   });
 
   it("marks a gopkg.in module on a private repository private", async () => {
@@ -283,7 +289,7 @@ describe("markPublicModules", () => {
     );
 
     expect(result.map((marked) => marked.public)).toEqual([true, undefined]);
-    expect(get.mock.calls).toEqual([[{ owner: "a", repo: "b" }]]);
+    expect(get.mock.calls).toEqual([[lookup("a", "b")]]);
   });
 
   it("still marks a trusted host and a repository it already knows once the time is up", async () => {

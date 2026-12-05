@@ -1,7 +1,7 @@
 import * as core from "@actions/core";
 import { Octokit } from "../../types";
 import { DependencyFacts } from "../dependabot";
-import { startTimer, TIME_LIMIT_REASON } from "./format";
+import { API_TIMEOUT_MS, startTimer, TIME_LIMIT_REASON } from "./format";
 import { describeGoDiffs } from "./go-report";
 import { markPublicModules } from "./go-visibility";
 import { changedModules, GoModuleChange, mergeModuleChanges } from "./gosum";
@@ -54,6 +54,7 @@ async function readContent(
     path,
     ref,
     mediaType: { format: "raw" },
+    request: { signal: AbortSignal.timeout(API_TIMEOUT_MS) },
   });
   return data as unknown as string;
 }
@@ -69,8 +70,7 @@ function byteLength(content: unknown): number {
 /**
  * Reads a file at the base and at the head of the pull request. A file that is missing at base
  * has an undefined `base`. The file is unused when either side can't be read, other than a base
- * that is missing, or when either side is over `maxMib` MiB. The raw contents API gives no size
- * ahead of the body and the client reads the whole body, so the limit applies to the text read,
+ * that is missing, or when either side is over `maxMib` MiB. The limit applies to the text read,
  * before anything parses it. The reason never holds file content or an error message.
  */
 async function readFilePair(
@@ -166,18 +166,19 @@ async function npmChanges(
   repo: string,
   pull: PullRange,
   dependencies: DependencyFacts[],
-  timeIsUp: () => boolean
+  now: () => number
 ): Promise<LockChange[]> {
   const lockfiles = [...new Set(pull.files.filter((file) => LOCKFILE.test(file)))].sort();
-  const reads = await Promise.all(
-    lockfiles
-      .slice(0, MAX_LOCKFILES)
-      .map((path) =>
-        timeIsUp()
-          ? ({ unused: TIME_LIMIT_REASON } as const)
-          : readLockfile(octokit, owner, repo, pull, path)
-      )
-  );
+  const timeIsUp = lockfiles.length > 0 ? startTimer(now) : () => false;
+  const reads: LockfileRead[] = [];
+  // One lockfile at a time, so memory holds at most the two sides of one.
+  for (const path of lockfiles.slice(0, MAX_LOCKFILES)) {
+    reads.push(
+      timeIsUp()
+        ? { unused: TIME_LIMIT_REASON }
+        : await readLockfile(octokit, owner, repo, pull, path)
+    );
+  }
   const others = [...new Set(pull.files.filter((file) => OTHER_LOCKFILE.test(file)))].sort();
   const changes: LockChange[][] = [];
   const elsewhere = new Set<string>();
@@ -241,18 +242,18 @@ async function goChanges(
   owner: string,
   repo: string,
   pull: PullRange,
-  timeIsUp: () => boolean
+  now: () => number
 ): Promise<GoModuleChange[]> {
   const goSums = [...new Set(pull.files.filter((file) => GO_SUM.test(file)))].sort();
-  const reads = await Promise.all(
-    goSums
-      .slice(0, MAX_GO_SUMS)
-      .map((path) =>
-        timeIsUp()
-          ? ({ unused: TIME_LIMIT_REASON } as const)
-          : readGoSum(octokit, owner, repo, pull, path)
-      )
-  );
+  if (goSums.length === 0) return [];
+  const timeIsUp = startTimer(now);
+  const reads: Awaited<ReturnType<typeof readGoSum>>[] = [];
+  // One go.sum at a time, so memory holds at most the two sides of one.
+  for (const path of goSums.slice(0, MAX_GO_SUMS)) {
+    reads.push(
+      timeIsUp() ? { unused: TIME_LIMIT_REASON } : await readGoSum(octokit, owner, repo, pull, path)
+    );
+  }
   const changes: GoModuleChange[][] = [];
   reads.forEach((read, index) => {
     if ("unused" in read) logUnusedGoSum(goSums[index], read.unused);
@@ -294,12 +295,12 @@ export async function describeDependencyDiffs(
   const python = await describePackageDiffs(dependencies, options);
   const npm = dependencies.some((dep) => dep.ecosystem === NPM_ECOSYSTEM)
     ? await describeNpmDiffs(
-        await npmChanges(octokit, owner, repo, pull, dependencies, startTimer(now)),
+        await npmChanges(octokit, owner, repo, pull, dependencies, now),
         options
       )
     : undefined;
   const go = dependencies.some((dep) => dep.ecosystem === GO_ECOSYSTEM)
-    ? await describeGoDiffs(await goChanges(octokit, owner, repo, pull, startTimer(now)), options)
+    ? await describeGoDiffs(await goChanges(octokit, owner, repo, pull, now), options)
     : undefined;
   const sections = [python, npm, go].filter((section) => section !== undefined);
   return sections.length > 0 ? sections.join("\n\n") : undefined;

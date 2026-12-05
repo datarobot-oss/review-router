@@ -69,6 +69,11 @@ export interface GoDiff {
    * no build file imported.
    */
   newNative: string[];
+  /**
+   * Native files that the build set of both versions holds and whose bytes differ. Empty for a new
+   * module. Not a file that `newNative` lists.
+   */
+  changedNative: string[];
   /** Hosts in changed files that no old version of a changed file has. */
   newHosts: string[];
   /** Changed files with a long base64 string that the old version of the file lacked. */
@@ -373,6 +378,15 @@ export function diffModules(
     newNative: [...after.files.keys()]
       .filter((path) => isNative(path, newTestdata) && !builtBefore(path))
       .sort(),
+    changedNative: [...after.files]
+      .filter(
+        ([path, file]) =>
+          isNative(path, newTestdata) &&
+          builtBefore(path) &&
+          before?.files.get(path)?.sha256 !== file.sha256
+      )
+      .map(([path]) => path)
+      .sort(),
     newHosts: [...union([...newScans.values()].map((scan) => scan.hosts))]
       .filter((host) => !oldHosts.has(host))
       .sort(),
@@ -396,6 +410,7 @@ export function hasGoFacts(diff: GoDiff): boolean {
     diff.newVarCalls.length > 0 ||
     diff.newLinkname.length > 0 ||
     diff.newNative.length > 0 ||
+    diff.changedNative.length > 0 ||
     diff.newHosts.length > 0 ||
     diff.newBlobs.length > 0 ||
     diff.notRead.length > 0

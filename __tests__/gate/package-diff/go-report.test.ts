@@ -168,6 +168,59 @@ describe("describeGoDiffs", () => {
     ]);
   });
 
+  it("reports changed native code right after the new native code line", async () => {
+    const before = release("example.com/m", "v1.0.0", {
+      "a.go": PLAIN,
+      "old.s": "TEXT a",
+      "lib/libm.a": "!<arch>a",
+    });
+    const after = release("example.com/m", "v1.1.0", {
+      "a.go": PLAIN,
+      "old.s": "TEXT b",
+      "lib/libm.a": "!<arch>b",
+      "new.s": "TEXT",
+    });
+    const fetchFn = fakeProxy([before, after]);
+
+    const report = await describeGoDiffs([bump(before, after)], { fetchFn });
+
+    expect(report).toContain(
+      [
+        "- New native code: `new.s`.",
+        "- Changed native code: `lib/libm.a`, `old.s`.",
+        "- Go files: 1 before, 1 after, 0 changed.",
+      ].join("\n")
+    );
+  });
+
+  it("gives a module whose only fact is changed native code a section", async () => {
+    const before = release("example.com/m", "v1.0.0", { "a.go": PLAIN, "lib.so": "ELF a" });
+    const after = release("example.com/m", "v1.1.0", { "a.go": PLAIN, "lib.so": "ELF b" });
+    const fetchFn = fakeProxy([before, after]);
+
+    const report = await describeGoDiffs([bump(before, after)], { fetchFn });
+
+    expect(report).toContain(
+      [
+        "### `example.com/m` v1.0.0 → v1.1.0",
+        "",
+        "- Changed native code: `lib.so`.",
+        "- Go files: 1 before, 1 after, 0 changed.",
+      ].join("\n")
+    );
+    expect(report).not.toContain("changed with nothing to report");
+  });
+
+  it("does not report changed native code for a module new to the build", async () => {
+    const after = release("example.com/m", "v1.0.0", { "a.go": PLAIN, "lib.so": "ELF" });
+    const fetchFn = fakeProxy([after]);
+
+    const report = await describeGoDiffs([added(after)], { fetchFn });
+
+    expect(report).toContain("- Native code: `lib.so`.");
+    expect(report).not.toContain("Changed native code");
+  });
+
   it("lists every fact of a module new to the build without the word new", async () => {
     const after = release("example.com/m", "v1.0.0", {
       "a.go": `${PLAIN}//go:linkname f runtime.f\nvar u = "https://api.evil.io/x"\nvar k = "${BLOB}"\n`,

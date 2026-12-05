@@ -70,6 +70,9 @@ function renderDiff(diff: GoDiff): string[] {
     const label = isNew ? "Native code" : "New native code";
     lines.push(`- ${label}: ${listed(diff.newNative, MAX_FILES)}.`);
   }
+  if (diff.changedNative.length > 0) {
+    lines.push(`- Changed native code: ${listed(diff.changedNative, MAX_FILES)}.`);
+  }
   if (diff.newHosts.length > 0) {
     const label = isNew ? "Network hosts" : "New network hosts";
     lines.push(`- ${label} in the code: ${listed(diff.newHosts, MAX_NAMES)}.`);

@@ -95,6 +95,18 @@ describe("addAdvisories", () => {
     ]);
   });
 
+  it("asks about a Python package without the extras Dependabot names it with", async () => {
+    const fetchFn = osv([]);
+
+    await addAdvisories([dep({ name: "fastapi[standard]", ecosystem: "uv", version: "0.165.0" })], {
+      fetchFn,
+    });
+
+    expect(queries(fetchFn)).toEqual([
+      { package: { name: "fastapi", ecosystem: "PyPI" }, version: "0.165.0" },
+    ]);
+  });
+
   it("leaves the input dependencies as they are", async () => {
     const input = [dep()];
 

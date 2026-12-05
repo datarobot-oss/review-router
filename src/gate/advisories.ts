@@ -18,6 +18,10 @@ const OSV_ECOSYSTEMS = new Map([
 // An OSV ID: a database prefix, then the ID within the database, such as GHSA-6757-jp84-gxfx.
 const ADVISORY_ID = /^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,100}$/;
 
+// The extras Dependabot puts after a Python package name, such as `[standard]` in
+// `fastapi[standard]`. OSV knows the package by the bare name only.
+const PYTHON_EXTRAS = /\[[^\]]*\]$/;
+
 // After this many failed requests in a row, the gate stops asking for the rest of the run, so a
 // black hole costs seconds on a sweep of many pull requests, not minutes.
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -43,6 +47,13 @@ export interface AdvisoryOptions {
   /** The Go module paths that may leave the gate. Without it, no Go module is sent. */
   publicGoModules?: (paths: string[]) => Promise<Set<string>>;
   fetchFn?: FetchFn;
+}
+
+/** The name OSV knows the package by. */
+function osvName(dep: DependencyFacts): string {
+  return OSV_ECOSYSTEMS.get(dep.ecosystem) === "PyPI"
+    ? dep.name.replace(PYTHON_EXTRAS, "")
+    : dep.name;
 }
 
 /** True for an OpenSSF malicious package ID, which OSV gives the `MAL-` prefix. */
@@ -97,7 +108,7 @@ export async function addAdvisories(
 
   const fetchFn = options.fetchFn ?? (fetch as unknown as FetchFn);
   const queries = asked.map((dep) => ({
-    package: { name: dep.name, ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
+    package: { name: osvName(dep), ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
     version: dep.version,
   }));
   try {

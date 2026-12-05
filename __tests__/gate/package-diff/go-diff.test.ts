@@ -96,14 +96,14 @@ describe("diffModules capability imports", () => {
     expect(result.newUses).toEqual([]);
   });
 
-  it("reports a use as not new to the package when a changed file of the old version was not read", () => {
+  it("reports a use as new to the package when the old version of a changed file over 10 MiB lacks it", () => {
     const result = diff(
       { "big.go": sized(PLAIN, OVER_FILE_LIMIT) },
       { "big.go": sized("package m\nvar x = 1\n", OVER_FILE_LIMIT), "b.go": importing("net") }
     );
 
     expect(result.newUses).toEqual([
-      { use: "net", capability: "network", files: ["b.go"], newToPackage: false },
+      { use: "net", capability: "network", files: ["b.go"], newToPackage: true },
     ]);
   });
 
@@ -389,22 +389,86 @@ describe("diffModules files not read", () => {
     jest.restoreAllMocks();
   });
 
-  it("names a file over 10 MiB as not read and never reads it", () => {
-    const after = moduleZip({ "big.go": sized(PLAIN, OVER_FILE_LIMIT), "a.go": PLAIN });
-
-    const result = diffModules(undefined, after);
+  it("names a changed file over 10 MiB as not read", () => {
+    const result = diff(undefined, { "big.go": sized(PLAIN, OVER_FILE_LIMIT), "a.go": PLAIN });
 
     expect(result.notRead).toEqual(["big.go"]);
-    expect(after.text).not.toHaveBeenCalledWith("big.go");
   });
 
-  it("never reads the old version of a changed file over 10 MiB", () => {
-    const before = moduleZip({ "big.go": sized(PLAIN, OVER_FILE_LIMIT) });
-    const after = moduleZip({ "big.go": "package m\nvar x = 1\n" });
+  it("does not scan a changed file over 10 MiB in full, in either version", () => {
+    const scan = jest.spyOn(golang, "scanGoFile");
 
-    diffModules(before, after);
+    diff(
+      { "big.go": sized(PLAIN, OVER_FILE_LIMIT) },
+      { "big.go": sized("package m\nvar x = 1\n", OVER_FILE_LIMIT) }
+    );
 
-    expect(before.text).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it("reports an import that a changed file over 10 MiB adds and names the file", () => {
+    const result = diff(
+      { "big.go": sized(PLAIN, OVER_FILE_LIMIT) },
+      { "big.go": sized(importing("os/exec"), OVER_FILE_LIMIT) }
+    );
+
+    expect(result.newUses).toEqual([
+      { use: "os/exec", capability: "process", files: ["big.go"], newToPackage: true },
+    ]);
+    expect(result.notRead).toEqual(["big.go"]);
+  });
+
+  it("ignores a capability that the old version of a changed file over 10 MiB imported", () => {
+    const result = diff(
+      { "big.go": sized(importing("net"), OVER_FILE_LIMIT) },
+      { "big.go": sized(importing("net", "var x = 1\n"), OVER_FILE_LIMIT) }
+    );
+
+    expect(result.newUses).toEqual([]);
+  });
+
+  it("reads the imports of a changed file over 10 MiB, so it enables the init rule", () => {
+    const result = diff(
+      { "x/a.go": PLAIN, "x/big.go": sized(PLAIN, OVER_FILE_LIMIT) },
+      {
+        "x/a.go": "package m\nfunc init() {}\n",
+        "x/big.go": sized(importing("syscall"), OVER_FILE_LIMIT),
+      }
+    );
+
+    expect(result.newInits).toEqual(["x/a.go"]);
+  });
+
+  it("does not check the init, linkname, host or base64 string of a changed file over 10 MiB", () => {
+    const body = `func init() {}\n//go:linkname run runtime.run\nvar u = "https://api.evil.io/x"\nvar k = "${BLOB}"\n`;
+
+    const result = diff(
+      { "big.go": sized(PLAIN, OVER_FILE_LIMIT) },
+      { "big.go": sized(importing("syscall", body), OVER_FILE_LIMIT) }
+    );
+
+    expect([result.newInits, result.newLinkname, result.newHosts, result.newBlobs]).toEqual([
+      [],
+      [],
+      [],
+      [],
+    ]);
+  });
+
+  it("makes a use not new to the package when the imports scan of a changed old file throws", () => {
+    jest.spyOn(golang, "scanGoImports").mockImplementation((source) => {
+      if (source.includes(CRASH)) throw new RangeError("Maximum call stack size exceeded");
+      return scanGoImports(source);
+    });
+
+    const result = diff(
+      { "big.go": sized(`${PLAIN}${CRASH}\n`, OVER_FILE_LIMIT) },
+      { "big.go": sized(PLAIN, OVER_FILE_LIMIT), "b.go": importing("net") }
+    );
+
+    expect(result.newUses).toEqual([
+      { use: "net", capability: "network", files: ["b.go"], newToPackage: false },
+    ]);
   });
 
   it("reads a file of exactly 10 MiB", () => {

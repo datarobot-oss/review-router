@@ -318,6 +318,67 @@ describe("scanGoFile varCalls", () => {
     expect(scanGoFile(`package p\nimport "os/exec"\n${declarations}`).varCalls).toBe(true);
   });
 
+  it.each([
+    [
+      "an unclosed composite literal in a function",
+      execFile('func f() {\n\t_ = []string{"x"\nvar _ = exec.Command("sh").Run()\n'),
+    ],
+    ["an unclosed function", execFile('func f() {\nvar _ = exec.Command("sh").Run()\n')],
+    ["an unclosed const group", execFile('const (\nvar _ = exec.Command("sh").Run()\n')],
+    [
+      "an unclosed composite literal, through an alias",
+      'package p\nimport e "os/exec"\nfunc f() {\n\t_ = T{\nvar _ = e.Command("sh").Run()\n',
+    ],
+    [
+      "an unclosed composite literal, as os.StartProcess",
+      'package p\nimport "os"\nfunc f() {\n\t_ = T{\nvar _, _ = os.StartProcess("sh", nil, nil)\n',
+    ],
+    [
+      "an unclosed composite literal, with a space before the parenthesis",
+      execFile('func f() {\n\t_ = T{\nvar _ = exec.Command ("sh")\n'),
+    ],
+  ])("finds a top-level var call that the parser hides after %s", (_label, source) => {
+    expect(scanGoFile(source).varCalls).toBe(true);
+  });
+
+  it.each([
+    [
+      "a var in a complete function",
+      execFile('func f() {\n\tvar _ = exec.Command("sh").Run()\n}\nvar x = [\n'),
+    ],
+    [
+      "a call through an import that does not run commands",
+      'package p\nimport "strings"\nfunc f() {\nvar s = strings.ToUpper("x")\n',
+    ],
+    [
+      "a call through the path name when the import has an alias",
+      'package p\nimport e "os/exec"\nfunc f() {\nvar _ = exec.Command("sh")\n',
+    ],
+    ["a selector that is not called", execFile("func f() {\nvar _ = exec.Command\n")],
+    [
+      "a call through a field with the import name",
+      execFile('func f() {\nvar _ = a.exec.Command("sh")\n'),
+    ],
+    [
+      "an os call other than StartProcess",
+      'package p\nimport "os"\nfunc f() {\nvar _ = os.Getenv("A")\n',
+    ],
+  ])("finds no var call after a parse error in %s", (_label, source) => {
+    expect(scanGoFile(source).varCalls).toBe(false);
+  });
+
+  it("finds no var call in a var line of 5 million characters after a parse error", () => {
+    const source = `package p\nimport "os/exec"\nfunc f() {\nvar _ = "${"a".repeat(5_000_000)}"\n`;
+
+    expect(scanGoFile(source).varCalls).toBe(false);
+  });
+
+  it("does not search the text of a file without a parse error", () => {
+    const source = execFile('/*\nvar _ = exec.Command("sh").Run()\n*/\n');
+
+    expect(scanGoFile(source).varCalls).toBe(false);
+  });
+
   it("finds no var call after a parse error when the call is not through an import that runs commands", () => {
     expect(
       scanGoFile('package p\nimport "os/exec"\nvar x = true\nvar e = errors.New("e")\n').varCalls

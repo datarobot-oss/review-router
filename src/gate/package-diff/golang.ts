@@ -34,6 +34,11 @@ const LINKNAME_DIRECTIVE = /^\/\/go:linkname(?:\s|$)/;
 // The parser may nest or drop a declaration that follows a syntax error, so a file with an
 // error node is searched by text as well.
 const INIT_DECLARATION = /^func\s+init\s*\(/m;
+// A line that starts a top-level `var`, and a call on a selector, `pkg.Name(`, that no `.` or
+// identifier character precedes.
+const VAR_LINE = /^var[ \t][^\n]*/gm;
+const SELECTOR_CALL =
+  /(?<![\p{L}\p{Nd}_.])([\p{L}_][\p{L}\p{Nd}_]*)\.([\p{L}_][\p{L}\p{Nd}_]*)[ \t]*\(/gu;
 const SIMPLE_ESCAPES = new Map([
   ["a", "\x07"],
   ["b", "\b"],
@@ -93,7 +98,9 @@ export interface GoFileScan {
   /**
    * True when a top-level `var` is set by a call that runs when the package loads: a call through
    * the name of an import that runs commands, `os.StartProcess`, a function literal called in
-   * place, or an unqualified call in a file that dot-imports such a package.
+   * place, or an unqualified call in a file that dot-imports such a package. In a file with a
+   * syntax error, also true when a line starts with `var ` and calls a selector of an import that
+   * runs commands, or `os.StartProcess`.
    */
   varCalls: boolean;
   /** True when the file has a `//go:linkname` directive. */
@@ -178,29 +185,47 @@ function importName(spec: SyntaxNode, path: string, source: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+/** The names that a file gives the packages that can run commands. */
+interface CommandNames {
+  /** Names of imports in RUNS_COMMANDS, other than `os`. */
+  packages: Set<string>;
+  /** Names of the `os` import. */
+  osNames: Set<string>;
+  /** True when a dot import brings in the names of a package in RUNS_COMMANDS. */
+  dotPackage: boolean;
+  /** True when a dot import brings in the names of `os`. */
+  dotOs: boolean;
+}
+
+function commandNames(imports: ImportName[]): CommandNames {
+  const names: CommandNames = {
+    packages: new Set(),
+    osNames: new Set(),
+    dotPackage: false,
+    dotOs: false,
+  };
+  for (const { path, name } of imports) {
+    if (name === BLANK_IMPORT) continue;
+    if (path === "os") {
+      if (name === DOT_IMPORT) names.dotOs = true;
+      else names.osNames.add(name);
+    } else if (RUNS_COMMANDS.has(path)) {
+      if (name === DOT_IMPORT) names.dotPackage = true;
+      else names.packages.add(name);
+    }
+  }
+  return names;
+}
+
 /**
  * Returns a test for the callee of a call, true when the call runs a command or code in place:
  * a name from an import in RUNS_COMMANDS, `StartProcess` from `os`, a function literal, or an
  * unqualified name when a dot import brings in the names of such a package.
  */
 function runsCommandsWhenCalled(
-  imports: ImportName[],
+  { packages, osNames, dotPackage, dotOs }: CommandNames,
   source: string
 ): (callee: SyntaxNode | null) => boolean {
-  const packages = new Set<string>();
-  const osNames = new Set<string>();
-  let dotPackage = false;
-  let dotOs = false;
-  for (const { path, name } of imports) {
-    if (name === BLANK_IMPORT) continue;
-    if (path === "os") {
-      if (name === DOT_IMPORT) dotOs = true;
-      else osNames.add(name);
-    } else if (RUNS_COMMANDS.has(path)) {
-      if (name === DOT_IMPORT) dotPackage = true;
-      else packages.add(name);
-    }
-  }
   const text = (node: SyntaxNode) => source.slice(node.from, node.to);
 
   return (call) => {
@@ -247,6 +272,22 @@ function callsAtLoad(
       depth--;
     }
   }
+}
+
+/**
+ * True when a line that starts a top-level `var` calls a selector of an import that runs commands,
+ * or `os.StartProcess`. Reads the text, so it also accepts a call inside a function literal that
+ * isn't called, and misses a declaration that spans lines or a var group.
+ */
+function varCallsInText({ packages, osNames }: CommandNames, source: string): boolean {
+  for (const [line] of source.matchAll(VAR_LINE)) {
+    for (const [, qualifier, member] of line.matchAll(SELECTOR_CALL)) {
+      if (packages.has(qualifier) || (osNames.has(qualifier) && member === START_PROCESS_NAME)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -298,8 +339,11 @@ export function scanGoFile(source: string): GoFileScan {
     },
   });
   if (hasError && INIT_DECLARATION.test(source)) scan.init = true;
-  const runsCommands = runsCommandsWhenCalled(importNames, source);
-  scan.varCalls = varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands));
+  const names = commandNames(importNames);
+  const runsCommands = runsCommandsWhenCalled(names, source);
+  scan.varCalls =
+    varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands)) ||
+    (hasError && varCallsInText(names, source));
   for (const path of scanGoImports(source)) scan.imports.add(path);
   return scan;
 }

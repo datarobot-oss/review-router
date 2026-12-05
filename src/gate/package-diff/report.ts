@@ -18,8 +18,10 @@ const PYPI_ECOSYSTEMS = new Set(["pip", "uv"]);
 const MAX_PACKAGES = 10;
 const MAX_NAMES = 10;
 const MAX_FILES = 3;
-// The characters of a Python version, including an epoch (`1!2.0`) and a local part (`1.0+x_y-z`).
-const PLAIN_VERSION = /^[0-9A-Za-z.+!_-]+$/;
+// Up to 64 characters of a Python version, including an epoch (`1!2.0`) and a local part
+// (`1.0+x_y-z`). An underscore stands only between letters or digits, where markdown doesn't read
+// it as emphasis.
+const PLAIN_VERSION = /^(?:[0-9A-Za-z.+!-]|(?<=[0-9A-Za-z])_(?=[0-9A-Za-z])){1,64}$/;
 
 export interface DescribeOptions {
   fetchFn?: FetchFn;

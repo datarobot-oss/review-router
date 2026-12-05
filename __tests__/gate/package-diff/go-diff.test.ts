@@ -380,6 +380,24 @@ describe("diffModules imported testdata", () => {
     ]);
   });
 
+  it("matches 20,000 imports against 20,000 testdata packages in under 2 seconds", () => {
+    const packages = Object.fromEntries(
+      Array.from({ length: 20_000 }, (_, i) => [`testdata/d${i}/x.go`, PLAIN])
+    );
+    const imports = Array.from({ length: 20_000 }, (_, i) => `_ "example.com/other/p${i}"`);
+    const main = `package main\nimport (\n${imports.join("\n")}\n_ "example.com/m/testdata/evil"\n)\n`;
+
+    const start = performance.now();
+    const result = diff(
+      { "main/main.go": PLAIN },
+      { ...packages, "main/main.go": main, "testdata/evil/e.go": evil }
+    );
+    const elapsed = performance.now() - start;
+
+    expect(result.newInits).toEqual(["testdata/evil/e.go"]);
+    expect(elapsed).toBeLessThan(2000);
+  });
+
   it("counts an imported testdata file among the Go files", () => {
     const result = diff(
       { "main/main.go": PLAIN },

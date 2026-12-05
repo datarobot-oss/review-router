@@ -151,17 +151,56 @@ function importedTestdata(zip: ModuleZip): Set<string> {
 
   const included = new Set<string>();
   if (pending.size === 0) return included;
+  const tree = suffixTree(pending.keys());
   const imports = union(built.map(readImports));
   // A Set visits the entries that the loop adds, so an imported package adds its own imports.
   for (const imported of imports) {
-    for (const [directory, paths] of pending) {
-      if (!imported.endsWith(`/${directory}`)) continue;
+    for (const directory of directoriesEnding(tree, imported)) {
+      const paths = pending.get(directory);
+      if (!paths) continue;
       pending.delete(directory);
       included.add(directory);
       for (const path of paths) for (const found of readImports(path)) imports.add(found);
     }
   }
   return included;
+}
+
+/** Directory paths stored by their elements from the last to the first. */
+interface SuffixNode {
+  /** The directory whose first element is this node. */
+  directory?: string;
+  /** The next node for each element that comes before this one. */
+  before: Map<string, SuffixNode>;
+}
+
+function suffixTree(directories: Iterable<string>): SuffixNode {
+  const root: SuffixNode = { before: new Map() };
+  for (const directory of directories) {
+    let node = root;
+    for (const element of directory.split("/").reverse()) {
+      let next = node.before.get(element);
+      if (!next) {
+        next = { before: new Map() };
+        node.before.set(element, next);
+      }
+      node = next;
+    }
+    node.directory = directory;
+  }
+  return root;
+}
+
+/** The directories of `tree` that `path` ends with after a `/`, in time linear in `path`. */
+function directoriesEnding(tree: SuffixNode, path: string): string[] {
+  const elements = path.split("/");
+  const found: string[] = [];
+  let node: SuffixNode | undefined = tree;
+  for (let index = elements.length - 1; index >= 1 && node; index--) {
+    node = node.before.get(elements[index]);
+    if (node?.directory !== undefined) found.push(node.directory);
+  }
+  return found;
 }
 
 function goSources(

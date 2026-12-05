@@ -1,4 +1,5 @@
-import { readWheel, WheelError } from "../../../src/gate/package-diff/wheel";
+import { readWheel } from "../../../src/gate/package-diff/wheel";
+import { ZipError } from "../../../src/gate/package-diff/zip";
 import { buildWheel } from "../../fixtures/wheel";
 
 const limits = { maxEntries: 100, maxFileBytes: 1_000, maxTotalBytes: 5_000 };
@@ -45,7 +46,7 @@ describe("readWheel", () => {
 
   it("rejects bytes that are not a zip archive", () => {
     expect(() => readWheel(Buffer.from("<html>not found</html>"), limits)).toThrow(
-      new WheelError("The archive is not a zip file.")
+      new ZipError("The archive is not a zip file.")
     );
   });
 

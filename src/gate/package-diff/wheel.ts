@@ -23,8 +23,6 @@ export interface WheelContents {
   skipped: string[];
 }
 
-export { ZipError as WheelError };
-
 /**
  * Lists the entries of a wheel, which is a zip archive, and reads the text of its Python files.
  * Skips a Python file larger than `limits.maxFileBytes`. Throws a ZipError when the archive

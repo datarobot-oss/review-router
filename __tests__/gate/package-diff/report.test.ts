@@ -315,6 +315,18 @@ describe("describePackageDiffs", () => {
     }
   );
 
+  it.each([
+    ["underscores at its ends", "__1.0__"],
+    ["an underscore after a dot", "1._0"],
+    ["65 characters", `1.${"0".repeat(63)}`],
+  ])("renders a version with %s inside a code span", async (_label, version) => {
+    const fetchFn = fakeIndex({});
+
+    const report = await describePackageDiffs([dep("pkg", "1.0", version)], { fetchFn });
+
+    expect(report).toContain(`### \`pkg\` 1.0 → \`${version}\`\n`);
+  });
+
   it("keeps a crafted file name on one line of the report", async () => {
     const fetchFn = fakeIndex({
       "pkg@1.0": [{ path: "pkg/a.py", content: "x = 1\n" }],

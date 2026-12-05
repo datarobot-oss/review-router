@@ -170,8 +170,7 @@ interface ImportName {
 function importName(spec: SyntaxNode, path: string, source: string): string {
   const alias = spec.getChild("DefName");
   if (alias) return source.slice(alias.from, alias.to);
-  const literal = spec.getChild("String");
-  if (literal && source.slice(spec.from, literal.from).trim() === DOT_IMPORT) return DOT_IMPORT;
+  if (spec.getChild(DOT_IMPORT)) return DOT_IMPORT;
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
@@ -200,7 +199,10 @@ function runsCommandsWhenCalled(
   }
   const text = (node: SyntaxNode) => source.slice(node.from, node.to);
 
-  return (callee) => {
+  return (call) => {
+    let callee = call;
+    // The expression inside `(` and `)` is the middle child.
+    while (callee?.name === "ParenthesizedExpr") callee = callee.firstChild?.nextSibling ?? null;
     if (!callee) return false;
     if (callee.name === "FunctionLiteral") return true;
     if (callee.name === "VariableName") {

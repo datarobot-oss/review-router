@@ -189,6 +189,16 @@ describe("scanGoFile varCalls", () => {
     ],
     ["a call through plugin", 'package p\nimport "plugin"\nvar p, _ = plugin.Open("x.so")\n'],
     ["a call through C", 'package p\nimport "C"\nvar n = C.f()\n'],
+    [
+      "a parenthesized function literal called in place",
+      "package p\nvar x = (func() int { return 1 })()\n",
+    ],
+    ["a call through a parenthesized selector", execFile('var c = (exec.Command)("sh")\n')],
+    ["a call through a selector in two parentheses", execFile('var c = ((exec.Command))("sh")\n')],
+    [
+      "an unqualified call after a dot import with a comment before the path",
+      'package p\nimport . /* c */ "os/exec"\nvar c = Command("sh")\n',
+    ],
   ])("finds %s", (_label, source) => {
     expect(scanGoFile(source).varCalls).toBe(true);
   });
@@ -197,6 +207,10 @@ describe("scanGoFile varCalls", () => {
     [
       "a function literal that is not called",
       execFile('var h = func() { exec.Command("x").Run() }\n'),
+    ],
+    [
+      "a parenthesized function literal that is not called",
+      execFile('var h = (func() { exec.Command("x").Run() })\n'),
     ],
     [
       "a function literal passed as an argument",

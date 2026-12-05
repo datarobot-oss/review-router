@@ -6,7 +6,8 @@ import { GoModuleChange } from "./gosum";
 import { FetchFn } from "./pypi";
 import { DescribeOptions } from "./report";
 
-const MAX_MODULES = 50;
+/** The most changes of one call that are looked up or checked, public or not. */
+export const MAX_MODULES = 50;
 const MAX_NAMES = 10;
 const MAX_FILES = 3;
 const HASH_MISMATCH = "The zip on proxy.golang.org doesn't match its go.sum hash.";
@@ -104,11 +105,12 @@ async function describeChange(
 /**
  * Describes what changed inside each Go module that a `go.sum` file adds or moves to another
  * version, from the module zips on proxy.golang.org. Checks each zip against its `go.sum` hash.
- * Checks at most MAX_MODULES modules per call, and only those whose `public` is true. Lists the
- * others as possibly private and never requests them. Stops before the next module, or the next
- * file of a module, once the time limit shared with the Python and npm diffs has passed. Returns
- * markdown for the check details, or undefined when the list is empty. Never throws: a module
- * that can't be checked gets its reason instead.
+ * Takes the first MAX_MODULES changes in input order and counts the rest as not checked. Of
+ * those, checks the ones whose `public` is true, and lists the others as possibly private without
+ * requesting them. Stops before the next module, or the next file of a module, once the time
+ * limit shared with the Python and npm diffs has passed. Returns markdown for the check details,
+ * or undefined when the list is empty. Never throws: a module that can't be checked gets its
+ * reason instead.
  */
 export async function describeGoDiffs(
   changes: GoModuleChange[],
@@ -116,12 +118,13 @@ export async function describeGoDiffs(
 ): Promise<string | undefined> {
   if (changes.length === 0) return undefined;
   const checkTime = startClock(options.now ?? Date.now);
-  const publicChanges = changes.filter((change) => change.public === true);
-  const possiblyPrivate = changes.filter((change) => change.public !== true);
+  const inScope = changes.slice(0, MAX_MODULES);
+  const publicChanges = inScope.filter((change) => change.public === true);
+  const possiblyPrivate = inScope.filter((change) => change.public !== true);
 
   const sections: string[] = [];
   const withoutFacts: string[] = [];
-  for (const change of publicChanges.slice(0, MAX_MODULES)) {
+  for (const change of publicChanges) {
     const heading =
       `### ${code(change.path)} ` +
       (change.previous === undefined
@@ -155,7 +158,7 @@ export async function describeGoDiffs(
     const paths = possiblyPrivate.map((change) => change.path);
     parts.push(`Not checked, possibly private: ${listed(paths, MAX_NAMES)}.`);
   }
-  const rest = publicChanges.length - MAX_MODULES;
+  const rest = changes.length - MAX_MODULES;
   if (rest > 0) {
     parts.push(
       rest === 1

@@ -142,7 +142,7 @@ The npm diff covers at most 30 packages per pull request and reports the rest as
 
 For a Dependabot pull request that updates Go modules, the gate reads `go.sum` at the base and at the head of the pull request through the GitHub API. It checks each module that a `go.sum` adds or moves to another version, not only the modules that Dependabot names. A module with no zip line in the base `go.sum` is new, as is every module of a `go.sum` that doesn't exist at the base. The diff lists every fact of a new module and always gives it a heading. For any other change, the diff compares the new version with the highest version that the base `go.sum` lists for the module. A version that the base `go.sum` lists is not a change, even when the head `go.sum` also lists a newer one. A pull request that changes `go.sum` files in several directories is read file by file, and a module that changes in more than one is checked once.
 
-The gate reads at most 10 changed `go.sum` files per pull request, in path order. If a `go.sum` can't be read, or is over the limit of 10, the gate checks no module for that file. The job log names each such file and says why.
+The gate reads at most 10 changed `go.sum` files per pull request, in path order. If a `go.sum` can't be read, isn't a text file (a symlink, a directory or a submodule), can't be parsed or is over the limit of 10, the gate checks no module for that file. The job log names each such file and says why.
 
 The gate downloads only modules that it knows are public. A module is public when its path starts with `github.com` and the GitHub API reports that the repository named by the next two path elements is public, or when its path starts with `golang.org`, `google.golang.org`, `cloud.google.com`, `k8s.io`, `sigs.k8s.io`, `go.opentelemetry.io`, `go.uber.org`, `go.mongodb.org`, `go.yaml.in`, `gopkg.in` or `go.etcd.io`. The gate asks the API once for each repository. A repository that is private, missing or unreadable, or whose lookup fails, counts as private. The diff lists every module that isn't public as `Not checked, possibly private` and sends nothing about it to the module proxy, so the path of a private module doesn't leave the repository.
 
@@ -161,7 +161,7 @@ The gate reads the zips as data and runs no module code and no `go` command. It 
 
 The gate skips `.go` files that end in `_test.go` or whose names start with `_` or `.`, and files in `testdata` directories that no build file imports. The Go parser can fail on valid code. The gate doesn't report a parse error as a fact, and it still finds the imports and the `init()` functions of a file that doesn't fully parse.
 
-The Go diff covers at most 50 public modules per pull request and reports the rest as not checked. It shares the five-minute limit with the Python and npm diffs.
+The Go diff covers at most 50 modules per pull request, public or not, and asks the GitHub API only about those. It reports the rest as not checked. It shares the five-minute limit with the Python and npm diffs.
 
 The gate builds the diff after it posts a new result, so the diff never delays the result. A later run that finds no change builds the diff only when the result has none yet, for example because adding it failed. If the diff fails, the gate logs a warning and leaves the result as it is.
 

@@ -413,7 +413,7 @@ describe("describeGoDiffs", () => {
     );
   });
 
-  it("checks the first fifty public modules in input order and counts the rest", async () => {
+  it("checks the first fifty modules in input order and counts the rest", async () => {
     const fetchFn = fakeProxy([]);
     const changes = Array.from({ length: 52 }, (_, index) => change({ path: `a.io/m${index}` }));
 
@@ -427,14 +427,16 @@ describe("describeGoDiffs", () => {
   });
 
   it("counts one module over the limit in the singular", async () => {
+    const fetchFn = fakeProxy([]);
     const changes = Array.from({ length: 51 }, (_, index) => change({ path: `a.io/m${index}` }));
 
-    const report = await describeGoDiffs(changes, { fetchFn: fakeProxy([]) });
+    const report = await describeGoDiffs(changes, { fetchFn });
 
     expect(report?.endsWith("\n\n1 more module was not checked.")).toBe(true);
+    expect(fetchFn).toHaveBeenCalledTimes(50);
   });
 
-  it("does not count a module that may be private against the limit", async () => {
+  it("counts a module that may be private against the limit", async () => {
     const changes = [
       change({ path: "corp.io/x", public: false }),
       ...Array.from({ length: 50 }, (_, index) => change({ path: `a.io/m${index}` })),
@@ -442,10 +444,29 @@ describe("describeGoDiffs", () => {
 
     const report = await describeGoDiffs(changes, { fetchFn: fakeProxy([]) });
 
-    expect(report?.match(/^### /gm)).toHaveLength(50);
+    expect(report?.match(/^### /gm)).toHaveLength(49);
     expect(report).toContain("Not checked, possibly private: `corp.io/x`.");
-    expect(report).not.toContain("were not checked");
-    expect(report).not.toContain("was not checked");
+    expect(report).not.toContain("a.io/m49");
+    expect(report?.endsWith("\n\n1 more module was not checked.")).toBe(true);
+  });
+
+  it("lists the first fifty modules that may be private and counts the public ones past them", async () => {
+    const fetchFn = fakeProxy([]);
+    const changes = [
+      ...Array.from({ length: 49 }, (_, index) =>
+        change({ path: `corp.io/p${index}`, public: false })
+      ),
+      change({ path: "a.io/first" }),
+      change({ path: "a.io/second" }),
+    ];
+
+    const report = await describeGoDiffs(changes, { fetchFn });
+
+    expect(report?.match(/^### /gm)).toEqual(["### "]);
+    expect(report).toContain("### `a.io/first` v1.0.0, new");
+    expect(report).toContain("`corp.io/p9` and 39 more.");
+    expect(report?.endsWith("\n\n1 more module was not checked.")).toBe(true);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a crafted path off the proxy and on one line", async () => {

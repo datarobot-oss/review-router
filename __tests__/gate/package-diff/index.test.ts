@@ -2,6 +2,7 @@ import * as core from "@actions/core";
 import { DependencyFacts } from "../../../src/gate/dependabot";
 import { describeDependencyDiffs } from "../../../src/gate/package-diff";
 import { resetPackageDiffClock } from "../../../src/gate/package-diff/format";
+import * as gosum from "../../../src/gate/package-diff/gosum";
 import { Octokit } from "../../../src/types";
 
 jest.mock("@actions/core");
@@ -10,6 +11,8 @@ beforeEach(() => {
   resetPackageDiffClock();
   jest.mocked(core.info).mockClear();
 });
+
+afterEach(() => jest.restoreAllMocks());
 
 type FetchInit = { signal: AbortSignal; redirect: "error" };
 
@@ -46,7 +49,7 @@ function notFound(): Error {
  * and a 404 for a repository that isn't listed.
  */
 function fakeOctokit(
-  lockfiles: Record<string, string | Error> = {},
+  lockfiles: Record<string, string | object> = {},
   repositories: Record<string, boolean> = {}
 ) {
   const getContent = jest.fn(async (params: { path: string; ref: string }) => {
@@ -742,6 +745,67 @@ describe("describeDependencyDiffs", () => {
 
     const [line] = jest.mocked(core.info).mock.calls[0];
     expect(line).not.toContain("\n");
+  });
+
+  it.each([
+    ["a symlink at head", { "head1:go.sum": { type: "symlink", target: "../go.sum" } }],
+    ["a directory at head", { "head1:go.sum": [{ name: "go.sum", type: "file" }] }],
+    ["a submodule at head", { "head1:go.sum": { type: "submodule", submodule_git_url: "x" } }],
+    ["a directory at base", { "base1:go.sum": [{ name: "go.sum", type: "file" }] }],
+  ])("logs a go.sum that is %s as not used and keeps the other sections", async (_case, files) => {
+    const { octokit } = fakeOctokit({
+      "base1:go.sum": goSum(["golang.org/x/net", "v0.1.0"]),
+      "head1:go.sum": goSum(["golang.org/x/net", "v0.2.0"]),
+      ...files,
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum"]),
+      [
+        dep("pypdf", "1.0", "1.1", "pip"),
+        dep("a", "1.0.0", "1.1.0"),
+        goDep("golang.org/x/net", "v0.1.0", "v0.2.0"),
+      ],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(report?.match(/^## .*$/gm)).toEqual(["## Package diff", "## npm package diff"]);
+    expect(jest.mocked(core.info).mock.calls).toEqual([
+      ['Package diff: "go.sum" not used (not a text file).'],
+    ]);
+  });
+
+  it("logs a go.sum whose parse throws as not used and reads the others", async () => {
+    const { changedModules } = gosum;
+    jest.spyOn(gosum, "changedModules").mockImplementation((base, head) => {
+      if (head.includes("golang.org/x/net")) {
+        throw new RangeError("Maximum call stack size exceeded");
+      }
+      return changedModules(base, head);
+    });
+    const { octokit } = fakeOctokit({
+      "base1:go.sum": "",
+      "head1:go.sum": goSum(["golang.org/x/net", "v0.2.0"]),
+      "base1:tools/go.sum": "",
+      "head1:tools/go.sum": goSum(["golang.org/x/text", "v0.4.0"]),
+    });
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      pull(["go.sum", "tools/go.sum"]),
+      [goDep("golang.org/x/net", "v0.1.0", "v0.2.0")],
+      { fetchFn: emptyRegistry() }
+    );
+
+    expect(headings(report)).toEqual(["### `golang.org/x/text` v0.4.0, new"]);
+    expect(jest.mocked(core.info).mock.calls).toEqual([
+      ['Package diff: "go.sum" not used (can\'t be parsed).'],
+    ]);
   });
 
   it("reads at most ten go.sum files, in path order, and logs the rest", async () => {

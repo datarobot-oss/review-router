@@ -182,9 +182,35 @@ function logUnusedGoSum(path: string, reason: string): void {
 }
 
 /**
+ * Reads the changes of one `go.sum` between the base and the head of the pull request. The file is
+ * unused when either side can't be read, other than a base that is missing, when either side isn't
+ * text, or when its parse throws. The API returns an object, not text, for a symlink, a directory
+ * or a submodule.
+ */
+async function readGoSum(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  pull: PullRange,
+  path: string
+): Promise<{ changes: GoModuleChange[] } | { unused: string }> {
+  const pair = await readFilePair(octokit, owner, repo, pull, path);
+  if ("unused" in pair) return pair;
+  const { base, head } = pair;
+  if ((base !== undefined && typeof base !== "string") || typeof head !== "string") {
+    return { unused: "not a text file" };
+  }
+  try {
+    return { changes: changedModules(base, head) };
+  } catch {
+    return { unused: "can't be parsed" };
+  }
+}
+
+/**
  * The Go modules that the changed `go.sum` files add or move to another version, marked public
- * or not. Reads at most MAX_GO_SUMS files, in path order. A `go.sum` that can't be read is
- * logged with the reason and checked for nothing.
+ * or not. Reads at most MAX_GO_SUMS files, in path order. A `go.sum` that is not used is logged
+ * with the reason and checked for nothing.
  */
 async function goChanges(
   octokit: Octokit,
@@ -194,12 +220,12 @@ async function goChanges(
 ): Promise<GoModuleChange[]> {
   const goSums = [...new Set(pull.files.filter((file) => GO_SUM.test(file)))].sort();
   const reads = await Promise.all(
-    goSums.slice(0, MAX_GO_SUMS).map((path) => readFilePair(octokit, owner, repo, pull, path))
+    goSums.slice(0, MAX_GO_SUMS).map((path) => readGoSum(octokit, owner, repo, pull, path))
   );
   const changes: GoModuleChange[][] = [];
   reads.forEach((read, index) => {
     if ("unused" in read) logUnusedGoSum(goSums[index], read.unused);
-    else changes.push(changedModules(read.base, read.head));
+    else changes.push(read.changes);
   });
   for (const path of goSums.slice(MAX_GO_SUMS)) {
     logUnusedGoSum(path, `over the limit of ${MAX_GO_SUMS} go.sum files`);

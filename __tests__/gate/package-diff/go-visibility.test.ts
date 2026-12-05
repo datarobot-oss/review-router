@@ -186,6 +186,21 @@ describe("markPublicModules", () => {
     ]);
   });
 
+  it("looks up only the first fifty changes and leaves the rest as they are", async () => {
+    const { octokit, get } = fakeOctokit(
+      Object.fromEntries(Array.from({ length: 51 }, (_, index) => [`o/r${index}`, false]))
+    );
+    const changes = Array.from({ length: 51 }, (_, index) => change(`github.com/o/r${index}`));
+
+    const result = await markPublicModules(octokit, changes);
+
+    expect(get).toHaveBeenCalledTimes(50);
+    expect(result).toHaveLength(51);
+    expect(result.filter((marked) => marked.public === true)).toHaveLength(50);
+    expect(result[50]).toEqual(changes[50]);
+    expect(result[50].public).toBeUndefined();
+  });
+
   it("returns an empty list without a call", async () => {
     const { octokit, get } = fakeOctokit();
 

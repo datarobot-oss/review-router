@@ -1,4 +1,5 @@
 import { Octokit } from "../../types";
+import { MAX_MODULES } from "./go-report";
 import { GoModuleChange } from "./gosum";
 
 const GITHUB_HOST = "github.com";
@@ -34,16 +35,17 @@ async function isPublicRepository(octokit: Octokit, owner: string, repo: string)
 }
 
 /**
- * Sets `public` on each change: true when the module may be fetched from proxy.golang.org, false
- * when its path might name a private module. A module is public when the first element of its path
- * is `github.com` and the repository named by the next two elements is public, or when the first
- * element is a host whose modules are all public: `golang.org`, `google.golang.org`,
- * `cloud.google.com`, `k8s.io`, `sigs.k8s.io`, `go.opentelemetry.io`, `go.uber.org`,
- * `go.mongodb.org`, `go.yaml.in`, `gopkg.in` or `go.etcd.io`. Every other module is not public. A
- * `github.com` path without an owner and a repository name is not public and costs no API call.
- * Any error from the repository lookup, such as a 404, a 403, a 500 or a network failure, makes the
- * repository not public. Asks the GitHub API once for each repository, compared without case, with
- * the spelling it meets first. Returns new changes in the same order and never throws.
+ * Sets `public` on each of the first MAX_MODULES changes, the ones that `describeGoDiffs` takes.
+ * The flag is true when the module may be fetched from proxy.golang.org, false when its path might
+ * name a private module. A module is public when the first element of its path is `github.com` and
+ * the repository named by the next two elements is public, or when the first element is a host
+ * whose modules are all public: `golang.org`, `google.golang.org`, `cloud.google.com`, `k8s.io`,
+ * `sigs.k8s.io`, `go.opentelemetry.io`, `go.uber.org`, `go.mongodb.org`, `go.yaml.in`, `gopkg.in`
+ * or `go.etcd.io`. Every other module is not public. A `github.com` path without an owner and a
+ * repository name is not public and costs no API call. Any error from the repository lookup, such
+ * as a 404, a 403, a 500 or a network failure, makes the repository not public. Asks the GitHub API
+ * once for each repository, compared without case, with the spelling it meets first. Returns the
+ * changes in the same order, leaves the changes past the limit as they are, and never throws.
  */
 export async function markPublicModules(
   octokit: Octokit,
@@ -51,7 +53,7 @@ export async function markPublicModules(
 ): Promise<GoModuleChange[]> {
   const repositories = new Map<string, boolean>();
   const marked: GoModuleChange[] = [];
-  for (const change of changes) {
+  for (const change of changes.slice(0, MAX_MODULES)) {
     const [host, owner, repo] = change.path.split("/");
     let isPublic = PUBLIC_HOSTS.has(host);
     if (host === GITHUB_HOST && isGithubName(owner) && isGithubName(repo)) {
@@ -65,5 +67,5 @@ export async function markPublicModules(
     }
     marked.push({ ...change, public: isPublic });
   }
-  return marked;
+  return [...marked, ...changes.slice(MAX_MODULES)];
 }

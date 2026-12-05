@@ -5,6 +5,7 @@ import { collectFacts, currentHead } from "../../src/gate/facts";
 import { loadEnrollment } from "../../src/gate/enroll";
 import { GateFacts } from "../../src/gate/decide";
 import { describeDependencyDiffs } from "../../src/gate/package-diff";
+import { describeAdvisories } from "../../src/gate/advisories";
 import * as core from "@actions/core";
 import { Octokit } from "../../src/types";
 
@@ -13,6 +14,7 @@ jest.mock("../../src/gate/check");
 jest.mock("../../src/gate/facts");
 jest.mock("../../src/gate/enroll");
 jest.mock("../../src/gate/package-diff");
+jest.mock("../../src/gate/advisories");
 
 const REF = { owner: "o", repo: "r", runUrl: "https://run" };
 const repository = { default_branch: "main" };
@@ -266,6 +268,21 @@ describe("runGate", () => {
       { baseSha: "b0", headSha: "h1", files: ["a.txt"] },
       dependencies
     );
+  });
+
+  it("puts the known advisories before the package diff in the details", async () => {
+    const dependencies = [
+      { name: "evil", ecosystem: "pip", dependencyType: "direct:production", version: "1.0" },
+    ];
+    jest.mocked(collectFacts).mockResolvedValue(found({ facts: { ...humanFacts, dependencies } }));
+    jest.mocked(describeAdvisories).mockReturnValue("## Known advisories");
+    jest.mocked(describeDependencyDiffs).mockResolvedValue("## Package diff");
+
+    await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
+    const details = jest.mocked(postGateCheck).mock.calls[0][7];
+
+    expect(await details?.()).toBe("## Known advisories\n\n## Package diff");
+    expect(describeAdvisories).toHaveBeenCalledWith(dependencies);
   });
 
   it("adds no details to a merge queue entry", async () => {

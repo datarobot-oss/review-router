@@ -1,6 +1,7 @@
 import { GoModuleChange } from "../../../src/gate/package-diff/gosum";
 import {
   markPublicModules,
+  publicModulePaths,
   resetRepositoryLookups,
 } from "../../../src/gate/package-diff/go-visibility";
 import { Octokit } from "../../../src/types";
@@ -267,5 +268,20 @@ describe("markPublicModules", () => {
 
     expect(await markPublicModules(octokit, [])).toEqual([]);
     expect(get).not.toHaveBeenCalled();
+  });
+});
+
+describe("publicModulePaths", () => {
+  it("returns the paths that markPublicModules marks public", async () => {
+    const { octokit } = fakeOctokit({ "google/uuid": false, "corp/secret": true });
+
+    const paths = await publicModulePaths(octokit, [
+      "github.com/google/uuid",
+      "github.com/corp/secret",
+      "golang.org/x/net",
+      "corp.example/lib",
+    ]);
+
+    expect(paths).toEqual(new Set(["github.com/google/uuid", "golang.org/x/net"]));
   });
 });

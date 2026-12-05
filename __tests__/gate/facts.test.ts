@@ -1,8 +1,15 @@
 import { collectFacts, standingReviews } from "../../src/gate/facts";
 import { Octokit } from "../../src/types";
+import { addAdvisories } from "../../src/gate/advisories";
 import { addCompatibility } from "../../src/gate/compat";
 
+jest.mock("../../src/gate/advisories");
 jest.mock("../../src/gate/compat");
+
+beforeEach(() => {
+  jest.mocked(addAdvisories).mockReset();
+  jest.mocked(addAdvisories).mockImplementation(async (deps) => deps);
+});
 
 const user = (login: string, type = "User") => ({ login, type });
 const review = (login: string, state: string, commitId = "h1") => ({
@@ -281,6 +288,29 @@ describe("collectFacts", () => {
     });
     const { facts } = await collectFacts(octokit, "o", "r", 7);
     expect(facts.dependencies).toEqual([]);
+  });
+
+  it("adds the OSV advisories of the dependencies Dependabot lists", async () => {
+    jest
+      .mocked(addAdvisories)
+      .mockImplementation(async (deps) => deps.map((dep) => ({ ...dep, advisories: ["MAL-1"] })));
+    const { octokit } = fakeOctokit({ commits: [metadataCommit(DEPENDABOT_MESSAGE)] });
+
+    const { facts } = await collectFacts(octokit, "o", "r", 7);
+
+    expect(facts.dependencies[0].advisories).toEqual(["MAL-1"]);
+    expect(jest.mocked(addAdvisories).mock.calls[0][1]?.publicGoModules).toBeInstanceOf(Function);
+  });
+
+  it("asks OSV nothing for a pull request that Dependabot did not open", async () => {
+    const { octokit } = fakeOctokit({
+      commits: [metadataCommit(DEPENDABOT_MESSAGE)],
+      pr: { user: user("mallory") },
+    });
+
+    await collectFacts(octokit, "o", "r", 7);
+
+    expect(addAdvisories).not.toHaveBeenCalled();
   });
 
   it("looks up compatibility scores only when asked", async () => {

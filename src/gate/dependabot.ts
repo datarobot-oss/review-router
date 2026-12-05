@@ -1,4 +1,5 @@
 import * as yaml from "js-yaml";
+import { isMalicious } from "./advisories";
 import {
   DependabotPolicy,
   DependencyRule,
@@ -34,6 +35,8 @@ export interface DependencyFacts {
   previous?: string;
   /** Dependabot compatibility score. Missing when it is unknown. */
   compatibility?: number;
+  /** OSV advisory IDs of the new version. Missing when they weren't checked. */
+  advisories?: string[];
 }
 
 export type DependencyVerdict = { ok: true; summary: string } | { ok: false; why: string };
@@ -200,6 +203,12 @@ interface DependencyResult {
 }
 
 function evaluateOne(dep: DependencyFacts, policy: DependabotPolicy): DependencyResult {
+  // A known malicious version waits for a person whatever the rules say.
+  const malicious = dep.advisories?.filter(isMalicious) ?? [];
+  if (malicious.length > 0) {
+    return { reason: `OSV lists ${dep.version} as malicious (${malicious.join(", ")})`, note: "" };
+  }
+
   // Rules match on the type under the defaults, so a rule can't change what it is matched on.
   const matchType = effectiveType(dep, policy.defaults);
   const matching = policy.rules
@@ -247,8 +256,9 @@ function evaluateOne(dep: DependencyFacts, policy: DependabotPolicy): Dependency
 
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
- * of them pass. A rule with the action `human` beats every other rule. Otherwise the first
- * matching rule decides, and a dependency no rule matches follows the defaults.
+ * of them pass. A new version that OSV lists as malicious fails whatever the rules say. A rule
+ * with the action `human` beats every other rule. Otherwise the first matching rule decides, and
+ * a dependency no rule matches follows the defaults.
  */
 export function evaluateDependencies(
   dependencies: DependencyFacts[],

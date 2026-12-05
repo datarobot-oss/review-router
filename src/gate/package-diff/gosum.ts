@@ -10,7 +10,7 @@ export interface GoModuleChange {
   previous?: string;
   /** The base hash of `previous`. */
   previousHash?: string;
-  /** True when the module may be fetched from the public proxy. Set by the caller. */
+  /** True when the module may be fetched from proxy.golang.org. Set by `markPublicModules`. */
   public?: boolean;
 }
 

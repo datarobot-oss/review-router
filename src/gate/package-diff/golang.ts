@@ -3,8 +3,8 @@ import { parser } from "@lezer/go";
 import { addHosts } from "./hosts";
 import { Capability } from "./python";
 
-// Stands in the imports of a file that imports `os` and uses `os.StartProcess`, which runs a
-// command without any other import.
+// Added to the imports of a file that imports `os` and mentions `StartProcess`. `os.StartProcess`
+// runs a command with no other import.
 const START_PROCESS = "os.StartProcess";
 const START_PROCESS_IDENTIFIER = /\bStartProcess\b/;
 const START_PROCESS_NAME = "StartProcess";
@@ -60,9 +60,9 @@ const CLOSE_PAREN = /\)/y;
 const BYTE_ORDER_MARK = "\uFEFF";
 
 /**
- * Imports that make a package able to run commands, and `os.StartProcess`, which stands for a
- * file that imports `os` and uses `StartProcess`. A package with an `init()` function and one of
- * these can run a command as soon as it loads.
+ * Imports that let a package run a command, load a plugin or call native code, and
+ * `os.StartProcess`, which stands for a file that imports `os` and uses `StartProcess`. A package
+ * with an `init()` function and one of these can run a command as soon as it loads.
  */
 export const RUNS_COMMANDS: ReadonlySet<string> = new Set([
   "os/exec",
@@ -83,7 +83,10 @@ export interface GoFileScan {
    * `os.StartProcess` when the file imports `os` and holds the identifier `StartProcess`.
    */
   imports: Set<string>;
-  /** True when the file declares a top-level function named `init`. */
+  /**
+   * True when the file declares a top-level function named `init`. In a file with a syntax error,
+   * also true when a line starts with `func init(`.
+   */
   init: boolean;
   /**
    * True when a top-level `var` is set by a call that runs when the package loads: a call through
@@ -94,8 +97,9 @@ export interface GoFileScan {
   /** True when the file has a `//go:linkname` directive. */
   linkname: boolean;
   /**
-   * Hosts of `http` and `https` URLs in string literals, in lower case. An IPv6 host keeps its
-   * brackets.
+   * Hosts of `http` and `https` URLs in string literals, in lower case, without the hosts reserved
+   * for examples and tests. An IPv6 host keeps its brackets. Skips a host that a template or a
+   * further label continues.
    */
   hosts: Set<string>;
   /** True when a string literal holds a run of 200 or more base64 characters. */
@@ -107,11 +111,9 @@ export function goCapability(importPath: string): Capability | undefined {
   return IMPORT_CAPABILITIES.get(importPath);
 }
 
-/**
- * True when `text` has a run of 200 or more base64 characters. The runs are found with a loop
- * because a `{200,}` pattern overflows the regular expression stack on a run of millions.
- */
+/** True when `text` has a run of 200 or more base64 characters. */
 function hasBlob(text: string): boolean {
+  // A loop, because a `{200,}` pattern overflows the regular expression stack on a run of millions.
   for (const run of text.matchAll(BASE64_RUN)) {
     if (run[0].length >= BLOB_LENGTH) return true;
   }
@@ -247,10 +249,11 @@ function callsAtLoad(
 
 /**
  * Scans one Go source file without building or running it: its imports, whether it declares a
- * top-level `init()`, whether a top-level `var` is set by a call, whether it has a `//go:linkname`
- * directive, the hosts of URLs in its string literals, and whether a string literal holds a long
- * base64 run. A syntax error never becomes a fact. The scan reports what it still finds around the
- * error. The imports are those of `scanGoImports` plus any the parser finds.
+ * top-level `init()`, whether a top-level `var` is set by a call that runs at load (see
+ * `GoFileScan.varCalls`), whether it has a `//go:linkname` directive, the hosts of URLs in its
+ * string literals, and whether a string literal holds a long base64 run. A syntax error itself is
+ * not reported. The scan reports what it still finds around the error. The imports are those of
+ * `scanGoImports` plus any the parser finds.
  */
 export function scanGoFile(source: string): GoFileScan {
   const scan: GoFileScan = {
@@ -300,10 +303,10 @@ export function scanGoFile(source: string): GoFileScan {
 }
 
 /**
- * The import paths of one Go source file, read like `go/parser` in `ImportsOnly` mode without a
- * parse: the package clause, then the import declarations, with comments skipped between tokens.
- * Reading stops at the first token that does not belong there and returns the paths read so far.
- * Also returns `os.StartProcess` when the file imports `os` and holds the identifier
+ * The import paths of one Go source file, read like `go/parser` in `ImportsOnly` mode without the
+ * Lezer parser: the package clause, then the import declarations, with comments skipped between
+ * tokens. Reading stops at the first token that does not belong there and returns the paths read so
+ * far. Also returns `os.StartProcess` when the file imports `os` and holds the identifier
  * `StartProcess` anywhere in its text.
  */
 export function scanGoImports(source: string): Set<string> {

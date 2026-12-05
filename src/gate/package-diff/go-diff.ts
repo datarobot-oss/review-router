@@ -2,7 +2,7 @@ import { NewUse } from "./diff";
 import { ModuleZip } from "./go-zip";
 import { goCapability, GoFileScan, RUNS_COMMANDS, scanGoFile, scanGoImports } from "./golang";
 
-// A larger Go file is hashed by the zip reader. This module reads only its imports.
+// A Go file over this size gets only its imports read, never a full scan.
 const MAX_READ_BYTES = 10 * 1024 * 1024;
 // The extensions of the files that go/build compiles or links, and of prebuilt libraries.
 // Extensions are case-sensitive, as in go/build.
@@ -48,20 +48,22 @@ export interface GoDiff {
   newUses: NewUse[];
   /**
    * Changed files that declare an `init()` function the old version of the file lacked, in a
-   * package where a file of the new version imports something that can run commands.
+   * package where a file of the new version imports something in RUNS_COMMANDS.
    */
   newInits: string[];
   /**
-   * Changed files with a top-level `var` set by a call, which runs on import, that the old version
-   * of the file lacked, in a package where a file of the new version imports something that can
-   * run commands. Kept apart from `newInits`, so a file that already had `init()` can't hide it.
+   * Changed files with a top-level `var` set by a call that runs at load (see
+   * `GoFileScan.varCalls`), which the old version of the file lacked, in a package where a file of
+   * the new version imports something in RUNS_COMMANDS. Kept apart from `newInits`, so a file that
+   * already had `init()` can't hide it.
    */
   newVarCalls: string[];
   /** Changed files with a `//go:linkname` directive that the old version of the file lacked. */
   newLinkname: string[];
   /**
-   * Files of the new version that go/build compiles or links, or that are prebuilt libraries,
-   * outside `testdata` and without a leading `_` or `.` in the file name. A `testdata` directory
+   * Files of the new version with an extension that go/build compiles or links, or of a prebuilt
+   * library, outside `testdata` and without a leading `_` or `.` in the file name, whatever their
+   * build constraints. A `testdata` directory
    * that a build file imports counts as a build directory. A file counts as new when the old
    * version did not build it, including a file the old version held in a `testdata` directory that
    * no build file imported.
@@ -71,15 +73,18 @@ export interface GoDiff {
   newHosts: string[];
   /** Changed files with a long base64 string that the old version of the file lacked. */
   newBlobs: string[];
-  /** The number of Go files read per version, counting a file too large to read. */
+  /**
+   * The number of Go source files that the diff reads, as `[old, new]`, counting a file too large
+   * to read.
+   */
   goFiles: [number, number];
   /** The number of Go files of the new version that are new or differ from the old version. */
   changedFiles: number;
   /** The archive size in bytes of each version, 0 for a missing old version. */
   zipSize: [number, number];
   /**
-   * Files whose facts were not checked in at least one version: a changed file over 10 MiB, or a
-   * read or scan that failed.
+   * Files whose facts were not checked in at least one version: a changed file over
+   * MAX_READ_BYTES, or a read or scan that failed.
    */
   notRead: string[];
 }
@@ -125,11 +130,12 @@ function isNative(path: string, testdataDirectories: ReadonlySet<string>): boole
 
 /**
  * The `testdata` directories of a module that its build files import, directly or through one
- * another, as paths relative to the module. Go builds an imported `testdata` package, though `./...`
- * skips it. Matches an import path by its ending, so it needs no module path, and a false match
- * only reads more files.
+ * another, as paths relative to the module. An import matches a directory when the import path
+ * ends with `/` and the directory.
  */
 function importedTestdata(zip: ModuleZip): Set<string> {
+  // Go builds an imported `testdata` package, though `./...` skips it. Matching by the ending
+  // needs no module path, and a false match only reads more files.
   const readImports = (path: string): Set<string> => {
     try {
       return scanGoImports(zip.text(path));
@@ -221,9 +227,8 @@ function union<T>(sets: Iterable<Set<T>>): Set<T> {
 }
 
 /**
- * Reads one file and passes its text to `scan`. A file that cannot be read or scanned, for
- * example when a crafted file makes a regular expression throw, goes into `unread`. Returns
- * undefined for it, so the other files still count.
+ * Reads one file and passes its text to `scan`. A file that cannot be read or scanned goes into
+ * `unread`, and the function returns undefined for it.
  */
 function read<T>(
   zip: ModuleZip,
@@ -241,13 +246,14 @@ function read<T>(
 
 /**
  * Compares two versions of a Go module, or lists what a new module holds when `before` is
- * undefined. Reads the `.go` files that a build compiles, without running any of their code. A
- * `testdata` directory counts as a build directory in a version when a build file of that version
- * imports it.
+ * undefined. Reads the `.go` files that don't end in `_test.go`, are outside `testdata` and have no
+ * leading `_` or `.` in the file name, whatever their build constraints, without running any of
+ * their code. A `testdata` directory counts as a build directory in a version when a build file of
+ * that version imports it.
  * Scans in full the files of `after` that are new or differ from `before`, and their old
  * versions. Reads only the imports of unchanged files, of files that `after` removes, and of
- * changed files over 10 MiB, which it names in `notRead` since it checks none of their other
- * facts. Also names in `notRead` any file that fails to read or scan. Calls `beforeEachFile`,
+ * changed files over MAX_READ_BYTES, which it names in `notRead` since it checks none of their
+ * other facts. Also names in `notRead` any file that fails to read or scan. Calls `beforeEachFile`,
  * when given, before each full scan, so the caller can stop the diff by throwing. Throws what
  * `beforeEachFile` throws.
  */
@@ -379,8 +385,8 @@ export function diffModules(
 }
 
 /**
- * True when the diff holds anything a reader should look at, beyond counts and sizes. A module
- * new to the build always does.
+ * True when the diff holds anything a reader should look at, beyond counts and sizes. A new
+ * module always does.
  */
 export function hasGoFacts(diff: GoDiff): boolean {
   return (

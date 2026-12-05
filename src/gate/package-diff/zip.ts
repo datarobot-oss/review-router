@@ -23,7 +23,7 @@ export interface ZipEntry {
   localOffset: number;
 }
 
-/** Thrown when listZipEntries or readZipEntry can't read an archive. */
+/** Thrown when an archive can't be read or breaks a limit. */
 export class ZipError extends Error {
   constructor(message: string) {
     super(message);

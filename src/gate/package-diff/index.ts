@@ -184,7 +184,7 @@ function logUnusedGoSum(path: string, reason: string): void {
 /**
  * Reads the changes of one `go.sum` between the base and the head of the pull request. The file is
  * unused when either side can't be read, other than a base that is missing, when either side isn't
- * text, or when its parse throws. The API returns JSON, not text, for a directory or a submodule.
+ * text, or when its parse throws.
  */
 async function readGoSum(
   octokit: Octokit,
@@ -196,6 +196,7 @@ async function readGoSum(
   const pair = await readFilePair(octokit, owner, repo, pull, path);
   if ("unused" in pair) return pair;
   const { base, head } = pair;
+  // The API returns JSON, not text, for a directory or a submodule.
   if ((base !== undefined && typeof base !== "string") || typeof head !== "string") {
     return { unused: "not a text file" };
   }
@@ -209,7 +210,7 @@ async function readGoSum(
 /**
  * The Go modules that the changed `go.sum` files add or move to another version, marked public
  * or not. Reads at most MAX_GO_SUMS files, in path order. A `go.sum` that is not used is logged
- * with the reason and checked for nothing.
+ * with the reason and adds no module.
  */
 async function goChanges(
   octokit: Octokit,

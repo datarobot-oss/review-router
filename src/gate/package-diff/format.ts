@@ -7,8 +7,9 @@ const MIB = 1024 * KIB;
 const MAX_TEXT_CODE_POINTS = 300;
 // Names, paths and error reasons come from package authors. Keeping them on one line inside a code
 // span stops them from adding lines or markup to the report, such as a forged "No new ... use". The
-// pattern matches C0 and C1 controls, bidirectional controls, zero-width characters, the byte order
-// mark and the line and paragraph separators.
+// pattern matches the Unicode categories Cc, Cf, Zl and Zp: controls, format characters such as
+// bidirectional controls, zero-width characters and the byte order mark, and the line and
+// paragraph separators.
 const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 // One deadline for all calls in the process, so the package diffs of a sweep share one time
@@ -50,10 +51,10 @@ export function plural(value: number, one: string, many: string): string {
 }
 
 /**
- * Text from a package for a code span on one line: control, bidirectional and zero-width
- * characters become spaces, backticks become quotes, and text over 300 code points is cut to 300
- * and ends with an ellipsis. Leaves other markdown as it is, so the caller puts the result in a
- * code span.
+ * Text from a package for a code span on one line: control and format characters and line and
+ * paragraph separators become spaces, backticks become quotes, and text over 300 code points is cut
+ * to 300 and ends with an ellipsis. Leaves other markdown as it is, so the caller puts the result
+ * in a code span.
  */
 export function plain(text: string): string {
   const oneLine = text.replace(INVISIBLE_CHARACTERS, " ").replace(/`/g, "'");

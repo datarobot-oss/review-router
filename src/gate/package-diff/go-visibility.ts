@@ -44,18 +44,16 @@ async function isPublicRepository(octokit: Octokit, owner: string, repo: string)
 }
 
 /**
- * Sets `public` on each of the first MAX_MODULES changes, the ones that `describeGoDiffs` takes.
- * The flag is true when the module may be fetched from proxy.golang.org, false when its path might
- * name a private module. A module is public when the first element of its path is `github.com` and
- * the repository named by the next two elements is public, or when the first element is a host
- * whose modules are all public: `golang.org`, `google.golang.org`, `cloud.google.com`, `k8s.io`,
- * `sigs.k8s.io`, `go.opentelemetry.io`, `go.uber.org`, `go.mongodb.org`, `go.yaml.in`, `gopkg.in`
- * or `go.etcd.io`. Every other module is not public. A `github.com` path without an owner and a
- * repository name is not public and costs no API call. Any error from the repository lookup, such
- * as a 404, a 403, a 500 or a network failure, makes the repository not public. Asks the GitHub API
- * once for each repository in the whole process, compared without case, with the spelling it meets
- * first, and keeps the answer, including a failure, for later calls. Returns the changes in the
- * same order, leaves the changes past the limit as they are, and never throws.
+ * Returns copies of the first MAX_MODULES changes, the ones that `describeGoDiffs` takes, with
+ * `public` set, then the other changes as they are, in input order. Doesn't modify `changes` and
+ * never throws. `public` is true when the module may be fetched from proxy.golang.org: the first
+ * element of its path is a host in PUBLIC_HOSTS, or it is `github.com` and the repository named by
+ * the next two elements is public. Every other module is not public. A `github.com` path whose
+ * owner or repository isn't a valid GitHub name is not public and costs no API call. Any error
+ * from the repository lookup, such as a 404, a 403, a 500 or a network failure, makes the
+ * repository not public. Asks the GitHub API once for each repository in the whole process,
+ * compared without case, with the spelling it meets first, and keeps the answer, including a
+ * failure, for later calls.
  */
 export async function markPublicModules(
   octokit: Octokit,

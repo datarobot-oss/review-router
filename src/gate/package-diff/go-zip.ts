@@ -50,9 +50,9 @@ function checkEntries(
 /**
  * Opens a Go module zip, which `<path>@<version>` names, and computes its `h1:` hash over every
  * entry, in the way Go's `dirhash.HashZip` does. Inflates one entry at a time and keeps only its
- * hash. Throws a ZipError when the archive isn't a zip, is truncated or ZIP64, has more than
- * `limits.maxEntries` entries, or holds more than `limits.maxTotalBytes` in declared sizes, which
- * it checks before it inflates anything. Also throws when an entry name lies outside
+ * hash and size. Throws a ZipError when the archive isn't a zip, is truncated or ZIP64, has more
+ * than `limits.maxEntries` entries, or holds more than `limits.maxTotalBytes` in declared sizes,
+ * which it checks before it inflates anything. Also throws when an entry name lies outside
  * `<path>@<version>/`, has a `..` element or a newline, or appears twice, or when an entry is
  * encrypted, uses a method other than stored or deflate, or doesn't match its declared size.
  */

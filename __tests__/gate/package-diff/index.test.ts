@@ -46,7 +46,7 @@ function notFound(): Error {
 }
 
 /**
- * A fake Octokit whose `repos.getContent` serves raw lockfiles by `ref:path`, a 404 for a missing
+ * A fake Octokit whose `repos.getContent` serves raw files by `ref:path`, a 404 for a missing
  * one, and the error for a value that is one. Its `repos.get` answers `private` by `owner/repo`,
  * and a 404 for a repository that isn't listed.
  */

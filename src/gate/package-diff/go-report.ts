@@ -6,7 +6,9 @@ import { GoModuleChange } from "./gosum";
 import { FetchFn } from "./pypi";
 import { DescribeOptions } from "./report";
 
-/** The most changes of one call that are looked up or checked, public or not. */
+/**
+ * The most module changes per call that `markPublicModules` looks up and `describeGoDiffs` takes.
+ */
 export const MAX_MODULES = 50;
 const MAX_NAMES = 10;
 const MAX_FILES = 3;
@@ -33,7 +35,7 @@ function countsLine(diff: GoDiff): string {
 }
 
 function renderDiff(diff: GoDiff): string[] {
-  // A module new to the build has no previous version, so none of its facts is "new".
+  // A new module has no previous version, so none of its facts is "new".
   const { isNew } = diff;
   const lines: string[] = [];
   for (const use of diff.newUses) {
@@ -115,12 +117,12 @@ async function describeChange(
 /**
  * Describes what changed inside each Go module that a `go.sum` file adds or moves to another
  * version, from the module zips on proxy.golang.org. Checks each zip against its `go.sum` hash.
- * Takes the first MAX_MODULES changes in input order and counts the rest as not checked. Of
- * those, checks the ones whose `public` is true, and lists the others as possibly private without
- * requesting them. Stops before the next module, or the next file of a module, once the time
- * limit shared with the Python and npm diffs has passed. Returns markdown for the check details,
- * or undefined when the list is empty. Never throws: a module that can't be checked gets its
- * reason instead.
+ * Takes the first MAX_MODULES changes in input order and counts the rest as not checked. Of those,
+ * checks the ones whose `public` is true, and lists the others as possibly private without
+ * requesting them. Once the time limit shared with the Python and npm diffs has passed, the module
+ * in progress and each later public module get the time limit as their reason. Returns markdown for
+ * the check details, or undefined when the list is empty. Never throws: a module that can't be
+ * checked gets its reason instead.
  */
 export async function describeGoDiffs(
   changes: GoModuleChange[],

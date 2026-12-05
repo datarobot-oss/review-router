@@ -34,7 +34,10 @@ interface Bump {
   version: string;
 }
 
-/** A version as it can stand in a line of markdown: as it is when valid, else a code span. */
+/**
+ * A version as it can stand in a line of markdown: as it is when PLAIN_VERSION matches, else a code
+ * span.
+ */
 function versionText(version: string): string {
   return PLAIN_VERSION.test(version) ? version : code(version);
 }

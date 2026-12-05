@@ -7,6 +7,8 @@ import { Capability } from "./python";
 // runs a command with no other import.
 const START_PROCESS = "os.StartProcess";
 const START_PROCESS_NAME = "StartProcess";
+// The opener of a comment, a string or a rune literal.
+const LITERAL_OPENER = /\/\/|\/\*|["`']/g;
 // The opener of a comment, a string or a rune literal, or the identifier `StartProcess`.
 const OPENER_OR_START_PROCESS = /\/\/|\/\*|["`']|\bStartProcess\b/g;
 const DOT_IMPORT = ".";
@@ -343,7 +345,7 @@ export function scanGoFile(source: string): GoFileScan {
   const runsCommands = runsCommandsWhenCalled(names, source);
   scan.varCalls =
     varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands)) ||
-    (hasError && varCallsInText(names, source));
+    (hasError && varCallsInText(names, withoutLiterals(source)));
   for (const path of scanGoImports(source)) scan.imports.add(path);
   return scan;
 }
@@ -383,6 +385,24 @@ function endOfLiteral(source: string, start: number, opener: string): number {
     if (char === "\\" && source[index + 1] !== "\n") index++;
   }
   return source.length;
+}
+
+/**
+ * `source` with every comment, string and rune literal turned into spaces, line breaks kept, so
+ * a text search sees only code.
+ */
+function withoutLiterals(source: string): string {
+  let code = "";
+  let position = 0;
+  LITERAL_OPENER.lastIndex = 0;
+  for (let match = LITERAL_OPENER.exec(source); match; match = LITERAL_OPENER.exec(source)) {
+    const end = endOfLiteral(source, match.index, match[0]);
+    code +=
+      source.slice(position, match.index) + source.slice(match.index, end).replace(/[^\n]/g, " ");
+    position = end;
+    LITERAL_OPENER.lastIndex = end;
+  }
+  return code + source.slice(position);
 }
 
 /**

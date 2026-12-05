@@ -363,6 +363,15 @@ describe("scanGoFile varCalls", () => {
       "an os call other than StartProcess",
       'package p\nimport "os"\nfunc f() {\nvar _ = os.Getenv("A")\n',
     ],
+    [
+      "a var line in a block comment",
+      execFile('func f() {\n/*\nvar _ = exec.Command("sh").Run()\n*/\n'),
+    ],
+    [
+      "a var line in a raw string",
+      execFile('func f() {\n\t_ = `\nvar _ = exec.Command("sh").Run()\n`\n'),
+    ],
+    ["a var line in a line comment", execFile('func f() {\n// var _ = exec.Command("sh").Run()\n')],
   ])("finds no var call after a parse error in %s", (_label, source) => {
     expect(scanGoFile(source).varCalls).toBe(false);
   });

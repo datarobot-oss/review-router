@@ -84171,7 +84171,9 @@ async function readCapped(body, maxBytes, tooLarge) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.API_TIMEOUT_MS = exports.TIME_LIMIT_REASON = void 0;
 exports.resetPackageDiffClock = resetPackageDiffClock;
+exports.startTimer = startTimer;
 exports.startClock = startClock;
 exports.count = count;
 exports.byteSize = byteSize;
@@ -84180,10 +84182,19 @@ exports.plain = plain;
 exports.code = code;
 exports.notChecked = notChecked;
 exports.listed = listed;
+exports.heading = heading;
+exports.moreNotChecked = moreNotChecked;
+exports.nothingToReport = nothingToReport;
+exports.tooLargeToRead = tooLargeToRead;
+exports.hostsLine = hostsLine;
+exports.nativeLine = nativeLine;
 // Far more than a real package needs. With the downloads in flight and one file's parse on top,
 // a run still ends well inside the 10-minute job timeout of the setup guide.
 const TIME_LIMIT_MS = 300_000;
-const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
+exports.TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
+// For one GitHub API request of the package diffs. A request that hangs must not hold the job
+// past its timeout.
+exports.API_TIMEOUT_MS = 30_000;
 const KIB = 1024;
 const MIB = 1024 * KIB;
 const MAX_TEXT_CODE_POINTS = 300;
@@ -84201,15 +84212,24 @@ function resetPackageDiffClock() {
     runDeadline = undefined;
 }
 /**
- * Starts the time limit of the run if no call has, and returns a function that throws once the
- * limit has passed. The limit is TIME_LIMIT_MS from the first call in the process.
+ * Starts the time limit of the run if no call has, and returns a function that tells whether the
+ * limit has passed. The limit is TIME_LIMIT_MS from the first call of this function or of
+ * `startClock` in the process.
  */
-function startClock(now) {
+function startTimer(now) {
     runDeadline ??= now() + TIME_LIMIT_MS;
     const deadline = runDeadline;
+    return () => now() > deadline;
+}
+/**
+ * Starts the time limit of the run like `startTimer`, and returns a function that throws once the
+ * limit has passed.
+ */
+function startClock(now) {
+    const timeIsUp = startTimer(now);
     return () => {
-        if (now() > deadline)
-            throw new Error(TIME_LIMIT_REASON);
+        if (timeIsUp())
+            throw new Error(exports.TIME_LIMIT_REASON);
     };
 }
 /** A number with thousands separators. */
@@ -84263,6 +84283,58 @@ function listed(items, limit) {
     const shown = items.slice(0, limit).map(code).join(", ");
     return items.length > limit ? `${shown} and ${count(items.length - limit)} more` : shown;
 }
+/**
+ * A version as it can stand in a line of markdown: as it is when `isPlain` accepts it, else a code
+ * span.
+ */
+function versionText(version, isPlain) {
+    return isPlain(version) ? version : code(version);
+}
+/**
+ * The heading of one package or module section: its name as a code span, then `previous → version`,
+ * or `version, new` when there is no previous version. A version that `isPlain` rejects becomes a
+ * code span.
+ */
+function heading(name, previous, version, isPlain) {
+    const versions = previous === undefined
+        ? `${versionText(version, isPlain)}, new`
+        : `${versionText(previous, isPlain)} → ${versionText(version, isPlain)}`;
+    return `### ${code(name)} ${versions}`;
+}
+/**
+ * The line for what a report didn't check because it is past the limit of the report: "1 more
+ * package was not checked." or "N more packages were not checked."
+ */
+function moreNotChecked(rest, one, many) {
+    return rest === 1
+        ? `1 more ${one} was not checked.`
+        : `${count(rest)} more ${many} were not checked.`;
+}
+/**
+ * The line for the packages or modules that changed with nothing to report, `names` as code spans.
+ * Says "more" when `afterSections` is true, since sections for other packages or modules come
+ * first.
+ */
+function nothingToReport(names, afterSections, noun, limit) {
+    const [one, many] = afterSections ? [`more ${noun[0]}`, `more ${noun[1]}`] : noun;
+    return `${plural(names.length, one, many)} changed with nothing to report: ${listed(names, limit)}.`;
+}
+/** The line for files that were too large to read, so their uses were not checked. */
+function tooLargeToRead(files, limit) {
+    const [verb, whose] = files.length === 1 ? ["was", "its"] : ["were", "their"];
+    return (`- ${plural(files.length, "file", "files")} ${verb} too large to read, so ${whose} ` +
+        `uses were not checked: ${listed(files, limit)}.`);
+}
+/** The line for the hosts that URLs in the code name: "New" unless the package or module is new. */
+function hostsLine(hosts, isNew, limit) {
+    const label = isNew ? "Network hosts" : "New network hosts";
+    return `- ${label} in the code: ${listed(hosts, limit)}.`;
+}
+/** The line for native code files: "New" unless the package or module is new. */
+function nativeLine(files, isNew, limit) {
+    const label = isNew ? "Native code" : "New native code";
+    return `- ${label}: ${listed(files, limit)}.`;
+}
 
 
 /***/ }),
@@ -84305,6 +84377,9 @@ const NATIVE_EXTENSIONS = new Set([
     ".dylib",
     ".dll",
 ]);
+// The prebuilt object and library files among NATIVE_EXTENSIONS. A reviewer can read a change to
+// source code such as `.s` or `.c` in a diff, but not a change to these.
+const PREBUILT_EXTENSIONS = new Set([".syso", ".so", ".a", ".dylib", ".dll"]);
 const NO_DIRECTORIES = new Set();
 function isDirectory(path) {
     return path === "" || path.endsWith("/");
@@ -84328,6 +84403,11 @@ function isBuildFile(path, testdataDirectories) {
 }
 function isGoSource(path, testdataDirectories) {
     return (isBuildFile(path, testdataDirectories) && path.endsWith(".go") && !path.endsWith("_test.go"));
+}
+function isPrebuilt(path) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const dot = name.lastIndexOf(".");
+    return dot >= 0 && PREBUILT_EXTENSIONS.has(name.slice(dot));
 }
 function isNative(path, testdataDirectories) {
     const name = path.slice(path.lastIndexOf("/") + 1);
@@ -84436,85 +84516,87 @@ function read(zip, path, unread, scan) {
         return undefined;
     }
 }
-/**
- * Compares two versions of a Go module, or lists what a new module holds when `before` is
- * undefined. Reads the `.go` files that don't end in `_test.go`, are outside `testdata` and have no
- * leading `_` or `.` in the file name, whatever their build constraints, without running any of
- * their code. A `testdata` directory counts as a build directory in a version when a build file of
- * that version imports it.
- * Scans in full the files of `after` that are new or differ from `before`, and their old
- * versions. Reads only the imports of unchanged files, of files that `after` removes, and of
- * changed files over MAX_READ_BYTES, which it names in `notRead` since it checks none of their
- * other facts. Also names in `notRead` any file that fails to read or scan. Calls `beforeEachFile`,
- * when given, before each full scan, so the caller can stop the diff by throwing. Throws what
- * `beforeEachFile` throws.
- */
-function diffModules(before, after, beforeEachFile) {
-    const oldTestdata = before ? importedTestdata(before) : NO_DIRECTORIES;
-    const newTestdata = importedTestdata(after);
-    const builtBefore = (path) => before !== undefined && before.files.has(path) && isNative(path, oldTestdata);
-    const oldFiles = goSources(before, oldTestdata);
-    const newFiles = goSources(after, newTestdata);
-    const changed = [...newFiles]
+function changedFiles(oldFiles, newFiles) {
+    const paths = [...newFiles]
         .filter(([path, file]) => oldFiles.get(path)?.sha256 !== file.sha256)
         .map(([path]) => path);
-    const changedSet = new Set(changed);
-    const largeOld = new Set(changed.filter((path) => isTooLarge(oldFiles.get(path))));
-    const largeNew = new Set(changed.filter((path) => isTooLarge(newFiles.get(path))));
-    const unreadOld = new Set();
-    const unreadNew = new Set();
-    const scanInFull = (zip, path, unread) => {
-        beforeEachFile?.();
-        return read(zip, path, unread, golang_1.scanGoFile);
+    return {
+        paths,
+        pathSet: new Set(paths),
+        largeOld: new Set(paths.filter((path) => isTooLarge(oldFiles.get(path)))),
+        largeNew: new Set(paths.filter((path) => isTooLarge(newFiles.get(path)))),
     };
-    const newScans = new Map();
-    const changedImports = new Map();
-    for (const path of changed) {
-        if (largeNew.has(path)) {
-            const imports = read(after, path, unreadNew, golang_1.scanGoImports);
+}
+/**
+ * Scans in full each changed file of `after` that is not too large, and reads only the imports of
+ * a large one. A file that can't be read goes into `unread`.
+ */
+function scanChangedFiles(after, changed, unread, beforeEachFile) {
+    const result = { scans: new Map(), imports: new Map() };
+    for (const path of changed.paths) {
+        if (changed.largeNew.has(path)) {
+            const imports = read(after, path, unread, golang_1.scanGoImports);
             if (imports)
-                changedImports.set(path, imports);
+                result.imports.set(path, imports);
         }
         else {
-            const scan = scanInFull(after, path, unreadNew);
+            beforeEachFile?.();
+            const scan = read(after, path, unread, golang_1.scanGoFile);
             if (scan) {
-                newScans.set(path, scan);
-                changedImports.set(path, scan.imports);
+                result.scans.set(path, scan);
+                result.imports.set(path, scan.imports);
             }
         }
     }
-    const oldScans = new Map();
-    const oldImportsOnly = new Map();
-    if (before) {
-        for (const path of oldFiles.keys()) {
-            if (changedSet.has(path) && !largeOld.has(path)) {
-                const scan = scanInFull(before, path, unreadOld);
-                if (scan)
-                    oldScans.set(path, scan);
-            }
-            else if (changedSet.has(path) || !newFiles.has(path)) {
-                const imports = read(before, path, unreadOld, golang_1.scanGoImports);
-                if (imports)
-                    oldImportsOnly.set(path, imports);
-            }
+    return result;
+}
+/**
+ * Scans in full each changed file of `before` that is not too large, and reads only the imports of
+ * a large changed file and of a file that `newFiles` lacks. Skips the unchanged files that
+ * `newFiles` holds, since the new version supplies their imports. A file that can't be read goes
+ * into `unread`.
+ */
+function scanOldFiles(before, oldFiles, newFiles, changed, unread, beforeEachFile) {
+    const result = { scans: new Map(), imports: new Map() };
+    if (!before)
+        return result;
+    for (const path of oldFiles.keys()) {
+        if (changed.pathSet.has(path) && !changed.largeOld.has(path)) {
+            beforeEachFile?.();
+            const scan = read(before, path, unread, golang_1.scanGoFile);
+            if (scan)
+                result.scans.set(path, scan);
+        }
+        else if (changed.pathSet.has(path) || !newFiles.has(path)) {
+            const imports = read(before, path, unread, golang_1.scanGoImports);
+            if (imports)
+                result.imports.set(path, imports);
         }
     }
-    const unchangedImports = new Map();
+    return result;
+}
+/**
+ * Reads the imports of each file of `after` that is not changed. A file that can't be read goes
+ * into `unreadNew` and `unreadOld`, since its old version is the same file.
+ */
+function readUnchangedImports(after, newFiles, changed, unreadNew, unreadOld) {
+    const importsByPath = new Map();
     for (const path of newFiles.keys()) {
-        if (changedSet.has(path))
+        if (changed.pathSet.has(path))
             continue;
         const imports = read(after, path, unreadNew, golang_1.scanGoImports);
         if (imports)
-            unchangedImports.set(path, imports);
+            importsByPath.set(path, imports);
         else
             unreadOld.add(path);
     }
-    const oldImports = union([
-        ...[...oldScans.values()].map((scan) => scan.imports),
-        ...unchangedImports.values(),
-        ...oldImportsOnly.values(),
-    ]);
-    const newToPackage = unreadOld.size === 0;
+    return importsByPath;
+}
+/**
+ * The capability imports of the changed files that `oldImports` lacks, each with its files, sorted
+ * by import and by path.
+ */
+function newCapabilityUses(changedImports, oldImports, newToPackage) {
     const uses = new Map();
     for (const [path, imports] of changedImports) {
         for (const imported of imports) {
@@ -84531,45 +84613,100 @@ function diffModules(before, after, beforeEachFile) {
             uses.set(imported, use);
         }
     }
-    const newUses = [...uses.values()]
+    return [...uses.values()]
         .map((use) => ({ ...use, files: use.files.sort() }))
         .sort((a, b) => a.use.localeCompare(b.use));
-    const runsCommands = new Set();
-    const noteImports = (path, imports) => {
-        if ([...imports].some((imported) => golang_1.RUNS_COMMANDS.has(imported))) {
-            runsCommands.add(directoryOf(path));
+}
+/**
+ * The native files of the new version that the build of the old version lacks, and the prebuilt
+ * files that both versions build and whose bytes differ, each in sorted order.
+ */
+function nativeFiles(before, after, oldTestdata, newTestdata) {
+    const added = [];
+    const changed = [];
+    for (const [path, file] of after.files) {
+        if (!isNative(path, newTestdata))
+            continue;
+        const old = before?.files.get(path);
+        if (!old || !isNative(path, oldTestdata))
+            added.push(path);
+        else if (old.sha256 !== file.sha256 && isPrebuilt(path))
+            changed.push(path);
+    }
+    return { added: added.sort(), changed: changed.sort() };
+}
+/** The directories where a file imports something in RUNS_COMMANDS. */
+function commandDirectories(...importsOfFiles) {
+    const directories = new Set();
+    for (const importsByPath of importsOfFiles) {
+        for (const [path, imports] of importsByPath) {
+            if ([...imports].some((imported) => golang_1.RUNS_COMMANDS.has(imported))) {
+                directories.add(directoryOf(path));
+            }
         }
-    };
-    for (const [path, imports] of changedImports)
-        noteImports(path, imports);
-    for (const [path, imports] of unchangedImports)
-        noteImports(path, imports);
-    const gained = (fact) => [...newScans]
+    }
+    return directories;
+}
+/** The files whose new scan has `fact` and whose old scan, if any, lacks it, in sorted order. */
+function gainedFiles(newScans, oldScans, fact) {
+    return [...newScans]
         .filter(([path, scan]) => {
         const old = oldScans.get(path);
         return fact(scan) && !(old && fact(old));
     })
         .map(([path]) => path)
         .sort();
-    const inCommandPackage = (path) => runsCommands.has(directoryOf(path));
-    const oldHosts = union(changed.map((path) => oldScans.get(path)?.hosts ?? new Set()));
+}
+/**
+ * Compares two versions of a Go module, or lists what a new module holds when `before` is
+ * undefined. Reads the `.go` files that don't end in `_test.go`, are outside `testdata` and have no
+ * leading `_` or `.` in the file name, whatever their build constraints, without running any of
+ * their code. A `testdata` directory counts as a build directory in a version when a build file of
+ * that version imports it.
+ * Scans in full the files of `after` that are new or differ from `before`, and their old
+ * versions. Reads only the imports of unchanged files, of files that `after` removes, and of
+ * changed files over MAX_READ_BYTES, which it names in `notRead` since it checks none of their
+ * other facts. Also names in `notRead` any file that fails to read or scan. Calls `beforeEachFile`,
+ * when given, before each full scan, so the caller can stop the diff by throwing. Throws what
+ * `beforeEachFile` throws.
+ */
+function diffModules(before, after, beforeEachFile) {
+    const oldTestdata = before ? importedTestdata(before) : NO_DIRECTORIES;
+    const newTestdata = importedTestdata(after);
+    const oldFiles = goSources(before, oldTestdata);
+    const newFiles = goSources(after, newTestdata);
+    const changed = changedFiles(oldFiles, newFiles);
+    const unreadOld = new Set();
+    const unreadNew = new Set();
+    const newRead = scanChangedFiles(after, changed, unreadNew, beforeEachFile);
+    const oldRead = scanOldFiles(before, oldFiles, newFiles, changed, unreadOld, beforeEachFile);
+    const unchangedImports = readUnchangedImports(after, newFiles, changed, unreadNew, unreadOld);
+    const oldImports = union([
+        ...[...oldRead.scans.values()].map((scan) => scan.imports),
+        ...unchangedImports.values(),
+        ...oldRead.imports.values(),
+    ]);
+    const commandPackages = commandDirectories(newRead.imports, unchangedImports);
+    const inCommandPackage = (path) => commandPackages.has(directoryOf(path));
+    const native = nativeFiles(before, after, oldTestdata, newTestdata);
+    const gained = (fact) => gainedFiles(newRead.scans, oldRead.scans, fact);
+    const oldHosts = union(changed.paths.map((path) => oldRead.scans.get(path)?.hosts ?? new Set()));
     return {
         isNew: before === undefined,
-        newUses,
+        newUses: newCapabilityUses(newRead.imports, oldImports, unreadOld.size === 0),
         newInits: gained((scan) => scan.init).filter(inCommandPackage),
         newVarCalls: gained((scan) => scan.varCalls).filter(inCommandPackage),
         newLinkname: gained((scan) => scan.linkname),
-        newNative: [...after.files.keys()]
-            .filter((path) => isNative(path, newTestdata) && !builtBefore(path))
-            .sort(),
-        newHosts: [...union([...newScans.values()].map((scan) => scan.hosts))]
+        newNative: native.added,
+        changedPrebuilt: native.changed,
+        newHosts: [...union([...newRead.scans.values()].map((scan) => scan.hosts))]
             .filter((host) => !oldHosts.has(host))
             .sort(),
         newBlobs: gained((scan) => scan.blob),
         goFiles: [oldFiles.size, newFiles.size],
-        changedFiles: changed.length,
+        changedFiles: changed.paths.length,
         zipSize: [before?.size ?? 0, after.size],
-        notRead: [...union([largeOld, largeNew, unreadOld, unreadNew])].sort(),
+        notRead: [...union([changed.largeOld, changed.largeNew, unreadOld, unreadNew])].sort(),
     };
 }
 /**
@@ -84583,6 +84720,7 @@ function hasGoFacts(diff) {
         diff.newVarCalls.length > 0 ||
         diff.newLinkname.length > 0 ||
         diff.newNative.length > 0 ||
+        diff.changedPrebuilt.length > 0 ||
         diff.newHosts.length > 0 ||
         diff.newBlobs.length > 0 ||
         diff.notRead.length > 0);
@@ -84600,6 +84738,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.isModulePath = isModulePath;
 exports.isModuleVersion = isModuleVersion;
 exports.escapeModulePath = escapeModulePath;
+exports.assertProxyRequest = assertProxyRequest;
 exports.fetchModuleZip = fetchModuleZip;
 const download_1 = __nccwpck_require__(654);
 const PROXY_URL = "https://proxy.golang.org";
@@ -84631,6 +84770,16 @@ function isModuleVersion(version) {
 function escapeModulePath(text) {
     return text.replace(/[A-Z]/g, (letter) => `!${letter.toLowerCase()}`);
 }
+/**
+ * Throws, with a message that holds neither value, when `isModulePath` rejects the path or
+ * `isModuleVersion` rejects the version.
+ */
+function assertProxyRequest(path, version) {
+    if (!isModulePath(path))
+        throw new Error("The module path is not valid on the Go module proxy.");
+    if (!isModuleVersion(version))
+        throw new Error("The version is not a valid Go module version.");
+}
 function request(fetchFn, url) {
     return fetchFn(url, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "manual" });
 }
@@ -84656,20 +84805,17 @@ function storageLocation(location) {
 }
 /**
  * Downloads the zip of one version of a module from proxy.golang.org. Throws, before any request,
- * when `isModulePath` rejects the path or `isModuleVersion` rejects the version. Sends every
- * request with `redirect: "manual"` and gives it TIMEOUT_MS. Follows one redirect (status 301,
- * 302, 303, 307 or 308), only when `Location` is an absolute HTTPS URL on storage.googleapis.com
- * without user info. Throws for any other redirect and for a second redirect. Also throws when a
- * response has a status other than 2xx or a redirect, or when the zip is over MAX_ZIP_BYTES, which
- * it checks in `content-length` of the response that carries the body before it reads the body
- * and again on the body. It reads a streamed body chunk by chunk and stops at the limit. Errors
- * from `fetchFn` pass through. The messages built here never include the redirect URL.
+ * what `assertProxyRequest` throws for the path and the version. Sends every request with
+ * `redirect: "manual"` and gives it TIMEOUT_MS. Follows one redirect (status 301, 302, 303, 307 or
+ * 308), only when `Location` is an absolute HTTPS URL on storage.googleapis.com without user info.
+ * Throws for any other redirect and for a second redirect. Throws when a response has a status
+ * other than 2xx or a redirect. Throws when the zip is over MAX_ZIP_BYTES. Checks that limit in
+ * the `content-length` of the response that carries the body, before it reads the body, and again
+ * on the body itself. Reads a streamed body chunk by chunk and stops at the limit. Errors from
+ * `fetchFn` pass through. The messages built here never include the redirect URL.
  */
 async function fetchModuleZip(path, version, fetchFn = fetch) {
-    if (!isModulePath(path))
-        throw new Error("The module path is not valid on the Go module proxy.");
-    if (!isModuleVersion(version))
-        throw new Error("The version is not a valid Go module version.");
+    assertProxyRequest(path, version);
     const label = `${path} ${version}`;
     let response = await request(fetchFn, `${PROXY_URL}/${escapeModulePath(path)}/@v/${escapeModulePath(version)}.zip`);
     if (REDIRECT_STATUSES.has(response.status)) {
@@ -84722,10 +84868,6 @@ const MAX_NAMES = 10;
 const MAX_FILES = 3;
 const HASH_MISMATCH = "The zip on proxy.golang.org doesn't match its go.sum hash.";
 const HASH_CONFLICT = "The go.sum files list different hashes for a version of this module.";
-/** A version as it can stand in a line of markdown: as it is when valid, else a code span. */
-function versionText(version) {
-    return (0, go_proxy_1.isModuleVersion)(version) ? version : (0, format_1.code)(version);
-}
 function inFiles(files) {
     return `in ${(0, format_1.plural)(files.length, "file", "files")}: ${(0, format_1.listed)(files, MAX_FILES)}`;
 }
@@ -84763,14 +84905,13 @@ function renderDiff(diff) {
         const label = isNew ? "`//go:linkname`" : "New `//go:linkname`";
         lines.push(`- ${label} ${inFiles(diff.newLinkname)}.`);
     }
-    if (diff.newNative.length > 0) {
-        const label = isNew ? "Native code" : "New native code";
-        lines.push(`- ${label}: ${(0, format_1.listed)(diff.newNative, MAX_FILES)}.`);
+    if (diff.newNative.length > 0)
+        lines.push((0, format_1.nativeLine)(diff.newNative, isNew, MAX_FILES));
+    if (diff.changedPrebuilt.length > 0) {
+        lines.push(`- Changed prebuilt binaries: ${(0, format_1.listed)(diff.changedPrebuilt, MAX_FILES)}.`);
     }
-    if (diff.newHosts.length > 0) {
-        const label = isNew ? "Network hosts" : "New network hosts";
-        lines.push(`- ${label} in the code: ${(0, format_1.listed)(diff.newHosts, MAX_NAMES)}.`);
-    }
+    if (diff.newHosts.length > 0)
+        lines.push((0, format_1.hostsLine)(diff.newHosts, isNew, MAX_NAMES));
     if (diff.newBlobs.length > 0) {
         const strings = diff.newBlobs.length === 1 ? "string" : "strings";
         const label = isNew ? `Long base64 ${strings}` : `New long base64 ${strings}`;
@@ -84793,6 +84934,9 @@ async function download(path, version, hash, fetchFn) {
 }
 async function describeChange(change, fetchFn, checkTime) {
     const { path, version, previous } = change;
+    (0, go_proxy_1.assertProxyRequest)(path, version);
+    if (previous !== undefined)
+        (0, go_proxy_1.assertProxyRequest)(path, previous);
     const [before, after] = await Promise.all([
         previous === undefined ? undefined : download(path, previous, change.previousHash, fetchFn),
         download(path, version, change.hash, fetchFn),
@@ -84804,10 +84948,13 @@ async function describeChange(change, fetchFn, checkTime) {
  * version, from the module zips on proxy.golang.org. Checks each zip against its `go.sum` hash.
  * Takes the first MAX_MODULES changes in input order and counts the rest as not checked. Of those,
  * checks the ones whose `public` is true, and lists the others as possibly private without
- * requesting them. A change with `hashConflict` gets that as its reason, without a download. Once the time limit shared with the Python and npm diffs has passed, the module
- * in progress and each later public module get the time limit as their reason. Returns markdown for
- * the check details, or undefined when the list is empty. Never throws: a module that can't be
- * checked gets its reason instead.
+ * requesting them. A change with `hashConflict` gets that as its reason, without a download. So
+ * does a change whose path or version, new or previous, `assertProxyRequest` rejects. Once the time
+ * limit shared with the Python and npm diffs has passed, the module in progress and each later
+ * public module get the time limit as their reason. Names each module that has nothing to report
+ * once, however many of its versions have none, and only when no version of it has a section.
+ * Returns markdown for the check details, or undefined when the list is empty. Never throws: a
+ * module that can't be checked gets its reason instead.
  */
 async function describeGoDiffs(changes, options = {}) {
     if (changes.length === 0)
@@ -84817,12 +84964,10 @@ async function describeGoDiffs(changes, options = {}) {
     const publicChanges = inScope.filter((change) => change.public === true);
     const possiblyPrivate = inScope.filter((change) => change.public !== true);
     const sections = [];
-    const withoutFacts = [];
+    const withoutFacts = new Set();
+    const withSections = new Set();
     for (const change of publicChanges) {
-        const heading = `### ${(0, format_1.code)(change.path)} ` +
-            (change.previous === undefined
-                ? `${versionText(change.version)}, new`
-                : `${versionText(change.previous)} → ${versionText(change.version)}`);
+        const title = (0, format_1.heading)(change.path, change.previous, change.version, go_proxy_1.isModuleVersion);
         let body;
         try {
             if (change.hashConflict)
@@ -84830,7 +84975,7 @@ async function describeGoDiffs(changes, options = {}) {
             checkTime();
             const diff = await describeChange(change, options.fetchFn, checkTime);
             if (!(0, go_diff_1.hasGoFacts)(diff)) {
-                withoutFacts.push(change.path);
+                withoutFacts.add(change.path);
                 continue;
             }
             body = renderDiff(diff);
@@ -84838,24 +84983,21 @@ async function describeGoDiffs(changes, options = {}) {
         catch (error) {
             body = [(0, format_1.notChecked)(error)];
         }
-        sections.push([heading, "", ...body].join("\n"));
+        sections.push([title, "", ...body].join("\n"));
+        withSections.add(change.path);
     }
     const parts = [...sections];
-    if (withoutFacts.length > 0) {
-        const noun = sections.length > 0 ? ["more module", "more modules"] : ["module", "modules"];
-        parts.push(`${(0, format_1.plural)(withoutFacts.length, noun[0], noun[1])} changed with nothing to report: ` +
-            `${(0, format_1.listed)(withoutFacts, MAX_NAMES)}.`);
+    const quiet = [...withoutFacts].filter((path) => !withSections.has(path));
+    if (quiet.length > 0) {
+        parts.push((0, format_1.nothingToReport)(quiet, sections.length > 0, ["module", "modules"], MAX_NAMES));
     }
     if (possiblyPrivate.length > 0) {
         const paths = possiblyPrivate.map((change) => change.path);
         parts.push(`Not checked, possibly private: ${(0, format_1.listed)(paths, MAX_NAMES)}.`);
     }
     const rest = changes.length - exports.MAX_MODULES;
-    if (rest > 0) {
-        parts.push(rest === 1
-            ? "1 more module was not checked."
-            : `${(0, format_1.count)(rest)} more modules were not checked.`);
-    }
+    if (rest > 0)
+        parts.push((0, format_1.moreNotChecked)(rest, "module", "modules"));
     return [
         "## Go module diff",
         "",
@@ -84876,6 +85018,7 @@ async function describeGoDiffs(changes, options = {}) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.resetRepositoryLookups = resetRepositoryLookups;
 exports.markPublicModules = markPublicModules;
+const format_1 = __nccwpck_require__(8730);
 const go_report_1 = __nccwpck_require__(1668);
 const GITHUB_HOST = "github.com";
 // Hosts whose modules are all public, by the first element of the module path.
@@ -84928,7 +85071,11 @@ function githubRepository(path) {
 }
 async function isPublicRepository(octokit, owner, repo) {
     try {
-        const { data } = await octokit.rest.repos.get({ owner, repo });
+        const { data } = await octokit.rest.repos.get({
+            owner,
+            repo,
+            request: { signal: AbortSignal.timeout(format_1.API_TIMEOUT_MS) },
+        });
         return data.private === false;
     }
     catch {
@@ -84945,9 +85092,10 @@ async function isPublicRepository(octokit, owner, repo) {
  * error from the repository lookup, such as a 404, a 403, a 500 or a network failure, makes the
  * repository not public. Asks the GitHub API once for each repository in the whole process,
  * compared without case, with the spelling it meets first, and keeps the answer, including a
- * failure, for later calls.
+ * failure, for later calls. Calls `timeIsUp` before each lookup. Once it returns true, a module
+ * whose repository isn't known keeps `public` unset, and the lookup isn't made.
  */
-async function markPublicModules(octokit, changes) {
+async function markPublicModules(octokit, changes, timeIsUp = () => false) {
     const marked = [];
     for (const change of changes.slice(0, go_report_1.MAX_MODULES)) {
         let isPublic = PUBLIC_HOSTS.has(change.path.split("/")[0]);
@@ -84957,6 +85105,10 @@ async function markPublicModules(octokit, changes) {
             const key = `${owner}/${repo}`.toLowerCase();
             let known = repositories.get(key);
             if (known === undefined) {
+                if (timeIsUp()) {
+                    marked.push({ ...change });
+                    continue;
+                }
                 known = await isPublicRepository(octokit, owner, repo);
                 repositories.set(key, known);
             }
@@ -85059,11 +85211,14 @@ exports.scanGoFile = scanGoFile;
 exports.scanGoImports = scanGoImports;
 const go_1 = __nccwpck_require__(6723);
 const hosts_1 = __nccwpck_require__(6531);
-// Added to the imports of a file that imports `os` and mentions `StartProcess`. `os.StartProcess`
+// Added to the imports of a file that imports `os` and uses `StartProcess`. `os.StartProcess`
 // runs a command with no other import.
 const START_PROCESS = "os.StartProcess";
-const START_PROCESS_IDENTIFIER = /\bStartProcess\b/;
 const START_PROCESS_NAME = "StartProcess";
+// The opener of a comment, a string or a rune literal.
+const LITERAL_OPENER = /\/\/|\/\*|["`']/g;
+// The opener of a comment, a string or a rune literal, or the identifier `StartProcess`.
+const OPENER_OR_START_PROCESS = /\/\/|\/\*|["`']|\bStartProcess\b/g;
 const DOT_IMPORT = ".";
 const BLANK_IMPORT = "_";
 const IMPORT_CAPABILITIES = new Map([
@@ -85089,6 +85244,10 @@ const LINKNAME_DIRECTIVE = /^\/\/go:linkname(?:\s|$)/;
 // The parser may nest or drop a declaration that follows a syntax error, so a file with an
 // error node is searched by text as well.
 const INIT_DECLARATION = /^func\s+init\s*\(/m;
+// A line that starts a top-level `var`, and a call on a selector, `pkg.Name(`, that no `.` or
+// identifier character precedes.
+const VAR_LINE = /^var[ \t][^\n]*/gm;
+const SELECTOR_CALL = /(?<![\p{L}\p{Nd}_.])([\p{L}_][\p{L}\p{Nd}_]*)\.([\p{L}_][\p{L}\p{Nd}_]*)[ \t]*\(/gu;
 const SIMPLE_ESCAPES = new Map([
     ["a", "\x07"],
     ["b", "\b"],
@@ -85196,32 +85355,37 @@ function importName(spec, path, source) {
         return DOT_IMPORT;
     return path.slice(path.lastIndexOf("/") + 1);
 }
-/**
- * Returns a test for the callee of a call, true when the call runs a command or code in place:
- * a name from an import in RUNS_COMMANDS, `StartProcess` from `os`, a function literal, or an
- * unqualified name when a dot import brings in the names of such a package.
- */
-function runsCommandsWhenCalled(imports, source) {
-    const packages = new Set();
-    const osNames = new Set();
-    let dotPackage = false;
-    let dotOs = false;
+function commandNames(imports) {
+    const names = {
+        packages: new Set(),
+        osNames: new Set(),
+        dotPackage: false,
+        dotOs: false,
+    };
     for (const { path, name } of imports) {
         if (name === BLANK_IMPORT)
             continue;
         if (path === "os") {
             if (name === DOT_IMPORT)
-                dotOs = true;
+                names.dotOs = true;
             else
-                osNames.add(name);
+                names.osNames.add(name);
         }
         else if (exports.RUNS_COMMANDS.has(path)) {
             if (name === DOT_IMPORT)
-                dotPackage = true;
+                names.dotPackage = true;
             else
-                packages.add(name);
+                names.packages.add(name);
         }
     }
+    return names;
+}
+/**
+ * Returns a test for the callee of a call, true when the call runs a command or code in place:
+ * a name from an import in RUNS_COMMANDS, `StartProcess` from `os`, a function literal, or an
+ * unqualified name when a dot import brings in the names of such a package.
+ */
+function runsCommandsWhenCalled({ packages, osNames, dotPackage, dotOs }, source) {
     const text = (node) => source.slice(node.from, node.to);
     return (call) => {
         let callee = call;
@@ -85269,6 +85433,21 @@ function callsAtLoad(declaration, runsCommands) {
             depth--;
         }
     }
+}
+/**
+ * True when a line that starts a top-level `var` calls a selector of an import that runs commands,
+ * or `os.StartProcess`. Reads the text, so it also accepts a call inside a function literal that
+ * isn't called, and misses a declaration that spans lines or a var group.
+ */
+function varCallsInText({ packages, osNames }, source) {
+    for (const [line] of source.matchAll(VAR_LINE)) {
+        for (const [, qualifier, member] of line.matchAll(SELECTOR_CALL)) {
+            if (packages.has(qualifier) || (osNames.has(qualifier) && member === START_PROCESS_NAME)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 /**
  * Scans one Go source file without building or running it: its imports, whether it declares a
@@ -85325,8 +85504,11 @@ function scanGoFile(source) {
     });
     if (hasError && INIT_DECLARATION.test(source))
         scan.init = true;
-    const runsCommands = runsCommandsWhenCalled(importNames, source);
-    scan.varCalls = varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands));
+    const names = commandNames(importNames);
+    const runsCommands = runsCommandsWhenCalled(names, source);
+    scan.varCalls =
+        varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands)) ||
+            (hasError && varCallsInText(names, withoutLiterals(source)));
     for (const path of scanGoImports(source))
         scan.imports.add(path);
     return scan;
@@ -85336,13 +85518,69 @@ function scanGoFile(source) {
  * Lezer parser: the package clause, then the import declarations, with comments skipped between
  * tokens. Reading stops at the first token that does not belong there and returns the paths read so
  * far. Also returns `os.StartProcess` when the file imports `os` and holds the identifier
- * `StartProcess` anywhere in its text.
+ * `StartProcess` outside comments, strings and rune literals.
  */
 function scanGoImports(source) {
     const imports = readImports(source);
-    if (imports.has("os") && START_PROCESS_IDENTIFIER.test(source))
+    if (imports.has("os") && hasStartProcess(source))
         imports.add(START_PROCESS);
     return imports;
+}
+/**
+ * The index after the comment, string or rune literal that starts at `start` with `opener`. One
+ * that has no end stops at the end of its line, or of the text for a block comment and a raw
+ * string.
+ */
+function endOfLiteral(source, start, opener) {
+    if (opener === "//") {
+        const end = source.indexOf("\n", start);
+        return end < 0 ? source.length : end;
+    }
+    if (opener === "/*" || opener === "`") {
+        const closer = opener === "`" ? "`" : "*/";
+        const end = source.indexOf(closer, start + opener.length);
+        return end < 0 ? source.length : end + closer.length;
+    }
+    for (let index = start + 1; index < source.length; index++) {
+        const char = source[index];
+        if (char === opener)
+            return index + 1;
+        if (char === "\n")
+            return index;
+        if (char === "\\" && source[index + 1] !== "\n")
+            index++;
+    }
+    return source.length;
+}
+/**
+ * `source` with every comment, string and rune literal turned into spaces, line breaks kept, so
+ * a text search sees only code.
+ */
+function withoutLiterals(source) {
+    let code = "";
+    let position = 0;
+    LITERAL_OPENER.lastIndex = 0;
+    for (let match = LITERAL_OPENER.exec(source); match; match = LITERAL_OPENER.exec(source)) {
+        const end = endOfLiteral(source, match.index, match[0]);
+        code +=
+            source.slice(position, match.index) + source.slice(match.index, end).replace(/[^\n]/g, " ");
+        position = end;
+        LITERAL_OPENER.lastIndex = end;
+    }
+    return code + source.slice(position);
+}
+/**
+ * True when `source` holds the identifier `StartProcess` outside comments, strings and rune
+ * literals. Reads each character once.
+ */
+function hasStartProcess(source) {
+    OPENER_OR_START_PROCESS.lastIndex = 0;
+    for (let match = OPENER_OR_START_PROCESS.exec(source); match; match = OPENER_OR_START_PROCESS.exec(source)) {
+        if (match[0] === START_PROCESS_NAME)
+            return true;
+        OPENER_OR_START_PROCESS.lastIndex = endOfLiteral(source, match.index, match[0]);
+    }
+    return false;
 }
 /** Reads the package clause and the import declarations of `source`. */
 function readImports(source) {
@@ -85679,6 +85917,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.describeDependencyDiffs = describeDependencyDiffs;
 const core = __importStar(__nccwpck_require__(7484));
+const format_1 = __nccwpck_require__(8730);
 const go_report_1 = __nccwpck_require__(1668);
 const go_visibility_1 = __nccwpck_require__(353);
 const gosum_1 = __nccwpck_require__(1813);
@@ -85695,6 +85934,10 @@ const MAX_LOCKFILES = 10;
 const GO_SUM = /(^|\/)go\.sum$/;
 // One go.sum costs two API calls too.
 const MAX_GO_SUMS = 10;
+const MIB = 1024 * 1024;
+// A single-line file of 50 MB took 1.1 GB to parse. A real lockfile is far smaller than its cap.
+const MAX_LOCKFILE_MIB = 32;
+const MAX_GO_SUM_MIB = 8;
 function isNotFound(error) {
     return error?.status === 404;
 }
@@ -85705,15 +85948,21 @@ async function readContent(octokit, owner, repo, path, ref) {
         path,
         ref,
         mediaType: { format: "raw" },
+        request: { signal: AbortSignal.timeout(format_1.API_TIMEOUT_MS) },
     });
     return data;
+}
+/** The size in bytes of a file read as text, or 0 for a directory or a submodule. */
+function byteLength(content) {
+    return typeof content === "string" ? Buffer.byteLength(content) : 0;
 }
 /**
  * Reads a file at the base and at the head of the pull request. A file that is missing at base
  * has an undefined `base`. The file is unused when either side can't be read, other than a base
- * that is missing. The reason never holds file content or an error message.
+ * that is missing, or when either side is over `maxMib` MiB. The limit applies to the text read,
+ * before anything parses it. The reason never holds file content or an error message.
  */
-async function readFilePair(octokit, owner, repo, pull, path) {
+async function readFilePair(octokit, owner, repo, pull, path, maxMib) {
     try {
         const [base, head] = await Promise.all([
             readContent(octokit, owner, repo, path, pull.baseSha).catch((error) => {
@@ -85723,6 +85972,9 @@ async function readFilePair(octokit, owner, repo, pull, path) {
             }),
             readContent(octokit, owner, repo, path, pull.headSha),
         ]);
+        if (Math.max(byteLength(base), byteLength(head)) > maxMib * MIB) {
+            return { unused: `over the ${maxMib} MiB limit` };
+        }
         return { base, head };
     }
     catch (error) {
@@ -85733,12 +85985,12 @@ async function readFilePair(octokit, owner, repo, pull, path) {
 /**
  * Reads the changes of one lockfile between the base and the head of the pull request. A
  * lockfile that is missing at base is new, so every package in it counts as new. The lockfile is
- * unused when either side can't be read, other than a base that is missing, when it isn't valid
- * JSON, or when the head has no `packages` map. The reason never holds lockfile content or an
- * error message.
+ * unused when either side can't be read, other than a base that is missing, when either side is
+ * over MAX_LOCKFILE_MIB, when it isn't valid JSON, or when the head has no `packages` map. The
+ * reason never holds lockfile content or an error message.
  */
 async function readLockfile(octokit, owner, repo, pull, path) {
-    const pair = await readFilePair(octokit, owner, repo, pull, path);
+    const pair = await readFilePair(octokit, owner, repo, pull, path, MAX_LOCKFILE_MIB);
     if ("unused" in pair)
         return pair;
     const { base, head } = pair;
@@ -85776,9 +86028,16 @@ function logUnused(path, reason) {
     core.info(`Package diff: ${JSON.stringify(path)} not used (${reason}). ` +
         "Using the npm bumps Dependabot names instead.");
 }
-async function npmChanges(octokit, owner, repo, pull, dependencies) {
+async function npmChanges(octokit, owner, repo, pull, dependencies, now) {
     const lockfiles = [...new Set(pull.files.filter((file) => LOCKFILE.test(file)))].sort();
-    const reads = await Promise.all(lockfiles.slice(0, MAX_LOCKFILES).map((path) => readLockfile(octokit, owner, repo, pull, path)));
+    const timeIsUp = lockfiles.length > 0 ? (0, format_1.startTimer)(now) : () => false;
+    const reads = [];
+    // One lockfile at a time, so memory holds at most the two sides of one.
+    for (const path of lockfiles.slice(0, MAX_LOCKFILES)) {
+        reads.push(timeIsUp()
+            ? { unused: format_1.TIME_LIMIT_REASON }
+            : await readLockfile(octokit, owner, repo, pull, path));
+    }
     const others = [...new Set(pull.files.filter((file) => OTHER_LOCKFILE.test(file)))].sort();
     const changes = [];
     const elsewhere = new Set();
@@ -85807,11 +86066,11 @@ function logUnusedGoSum(path, reason) {
 }
 /**
  * Reads the changes of one `go.sum` between the base and the head of the pull request. The file is
- * unused when either side can't be read, other than a base that is missing, when either side isn't
- * text, or when its parse throws.
+ * unused when either side can't be read, other than a base that is missing, when either side is
+ * over MAX_GO_SUM_MIB, when either side isn't text, or when its parse throws.
  */
 async function readGoSum(octokit, owner, repo, pull, path) {
-    const pair = await readFilePair(octokit, owner, repo, pull, path);
+    const pair = await readFilePair(octokit, owner, repo, pull, path, MAX_GO_SUM_MIB);
     if ("unused" in pair)
         return pair;
     const { base, head } = pair;
@@ -85829,11 +86088,19 @@ async function readGoSum(octokit, owner, repo, pull, path) {
 /**
  * The Go modules that the changed `go.sum` files add or move to another version, marked public
  * or not. Reads at most MAX_GO_SUMS files, in path order. A `go.sum` that is not used is logged
- * with the reason and adds no module.
+ * with the reason and adds no module. Once `timeIsUp` returns true, reads no file and looks up no
+ * repository.
  */
-async function goChanges(octokit, owner, repo, pull) {
+async function goChanges(octokit, owner, repo, pull, now) {
     const goSums = [...new Set(pull.files.filter((file) => GO_SUM.test(file)))].sort();
-    const reads = await Promise.all(goSums.slice(0, MAX_GO_SUMS).map((path) => readGoSum(octokit, owner, repo, pull, path)));
+    if (goSums.length === 0)
+        return [];
+    const timeIsUp = (0, format_1.startTimer)(now);
+    const reads = [];
+    // One go.sum at a time, so memory holds at most the two sides of one.
+    for (const path of goSums.slice(0, MAX_GO_SUMS)) {
+        reads.push(timeIsUp() ? { unused: format_1.TIME_LIMIT_REASON } : await readGoSum(octokit, owner, repo, pull, path));
+    }
     const changes = [];
     reads.forEach((read, index) => {
         if ("unused" in read)
@@ -85844,30 +86111,34 @@ async function goChanges(octokit, owner, repo, pull) {
     for (const path of goSums.slice(MAX_GO_SUMS)) {
         logUnusedGoSum(path, `over the limit of ${MAX_GO_SUMS} go.sum files`);
     }
-    return (0, go_visibility_1.markPublicModules)(octokit, (0, gosum_1.mergeModuleChanges)(changes));
+    return (0, go_visibility_1.markPublicModules)(octokit, (0, gosum_1.mergeModuleChanges)(changes), timeIsUp);
 }
 /**
  * Describes what changed inside the packages that a Dependabot pull request bumps: the pip and
  * uv packages Dependabot names, every npm package that the changed `package-lock.json` files add
  * or move to another version, and every Go module that the changed `go.sum` files add or move to
  * another version. Reads at most MAX_LOCKFILES lockfiles and at most MAX_GO_SUMS `go.sum` files,
- * each in path order. Also checks the npm bumps Dependabot names for a lockfile that can't be
- * read or has no `packages` map, for a lockfile over the cap, when no `package-lock.json`
- * changed, and when the pull request changes a `yarn.lock`, `pnpm-lock.yaml`,
- * `npm-shrinkwrap.json`, `bun.lock` or `bun.lockb`. Skips a named bump whose name or `@scope/` a
- * lockfile that it read resolves from another registry. Takes the Go modules from the `go.sum`
- * files alone, and downloads only those that `markPublicModules` marks public. Runs the npm part
- * when a dependency has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`.
- * Logs each lockfile and `go.sum` it doesn't use with the reason. Returns the Python, npm and Go
- * sections as markdown joined by a blank line, or undefined when none has one. Never throws.
+ * each in path order. Doesn't use a lockfile over MAX_LOCKFILE_MIB MiB or a `go.sum` over
+ * MAX_GO_SUM_MIB MiB. Also checks the npm bumps Dependabot names for a lockfile that can't be
+ * used, for a lockfile over the limit of MAX_LOCKFILES, when no `package-lock.json` changed, and
+ * when the pull request changes a `yarn.lock`, `pnpm-lock.yaml`, `npm-shrinkwrap.json`,
+ * `bun.lock` or `bun.lockb`. Skips a named bump whose name or `@scope/` a lockfile that it read
+ * resolves from another registry. Takes the Go modules from the `go.sum` files alone, and
+ * downloads only those that `markPublicModules` marks public. Runs the npm part when a dependency
+ * has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`. Logs each lockfile
+ * and `go.sum` it doesn't use with the reason. Starts the time limit that the three diffs share
+ * when the first of them has something to read, and once it has passed, reads no lockfile or
+ * `go.sum` and looks up no repository. Returns the Python, npm and Go sections as markdown joined
+ * by a blank line, or undefined when none has one. Never throws.
  */
 async function describeDependencyDiffs(octokit, owner, repo, pull, dependencies, options) {
+    const now = options?.now ?? Date.now;
     const python = await (0, report_1.describePackageDiffs)(dependencies, options);
     const npm = dependencies.some((dep) => dep.ecosystem === NPM_ECOSYSTEM)
-        ? await (0, npm_report_1.describeNpmDiffs)(await npmChanges(octokit, owner, repo, pull, dependencies), options)
+        ? await (0, npm_report_1.describeNpmDiffs)(await npmChanges(octokit, owner, repo, pull, dependencies, now), options)
         : undefined;
     const go = dependencies.some((dep) => dep.ecosystem === GO_ECOSYSTEM)
-        ? await (0, go_report_1.describeGoDiffs)(await goChanges(octokit, owner, repo, pull), options)
+        ? await (0, go_report_1.describeGoDiffs)(await goChanges(octokit, owner, repo, pull, now), options)
         : undefined;
     const sections = [python, npm, go].filter((section) => section !== undefined);
     return sections.length > 0 ? sections.join("\n\n") : undefined;
@@ -86425,10 +86696,6 @@ const MAX_FILES = 3;
 // A `preinstall` line can hold a whole obfuscated payload. The first part says what it does.
 const MAX_COMMAND_CHARS = 300;
 const MOVED_REGISTRY_LINE = "- Moved to the public npm registry from another registry, so the previous version is not compared.";
-/** A version as it can stand in a line of markdown: as it is when semver, else a code span. */
-function versionText(version) {
-    return (0, npm_registry_1.isPackageVersion)(version) ? version : (0, format_1.code)(version);
-}
 function shortened(command) {
     return command.length > MAX_COMMAND_CHARS ? `${command.slice(0, MAX_COMMAND_CHARS)}…` : command;
 }
@@ -86471,27 +86738,20 @@ function renderDiff(diff) {
         lines.push(`- ${label} \`${use.use}\` (${use.capability})${newToPackage} in ` +
             `${(0, format_1.plural)(use.files.length, "file", "files")}: ${(0, format_1.listed)(use.files, MAX_FILES)}.`);
     }
-    if (diff.newHosts.length > 0) {
-        const label = isNew ? "Network hosts" : "New network hosts";
-        lines.push(`- ${label} in the code: ${(0, format_1.listed)(diff.newHosts, MAX_NAMES)}.`);
-    }
+    if (diff.newHosts.length > 0)
+        lines.push((0, format_1.hostsLine)(diff.newHosts, isNew, MAX_NAMES));
     if (diff.newObfuscated.length > 0) {
         const files = isNew
             ? (0, format_1.plural)(diff.newObfuscated.length, "file", "files")
             : (0, format_1.plural)(diff.newObfuscated.length, "new file", "new files");
         lines.push(`- Obfuscated code in ${files}: ${(0, format_1.listed)(diff.newObfuscated, MAX_FILES)}.`);
     }
-    if (diff.newNative.length > 0) {
-        const label = isNew ? "Native code" : "New native code";
-        lines.push(`- ${label}: ${(0, format_1.listed)(diff.newNative, MAX_FILES)}.`);
-    }
+    if (diff.newNative.length > 0)
+        lines.push((0, format_1.nativeLine)(diff.newNative, isNew, MAX_FILES));
     lines.push(filesLine(diff));
     const { notRead, unparsed } = diff;
-    if (notRead.length > 0) {
-        const [verb, whose] = notRead.length === 1 ? ["was", "its"] : ["were", "their"];
-        lines.push(`- ${(0, format_1.plural)(notRead.length, "file", "files")} ${verb} too large to read, so ${whose} ` +
-            `uses were not checked: ${(0, format_1.listed)(notRead, MAX_FILES)}.`);
-    }
+    if (notRead.length > 0)
+        lines.push((0, format_1.tooLargeToRead)(notRead, MAX_FILES));
     if (unparsed.length > 0) {
         const whose = unparsed.length === 1 ? "its" : "their";
         lines.push(`- ${(0, format_1.plural)(unparsed.length, "file", "files")} did not fully parse, so ${whose} ` +
@@ -86530,10 +86790,7 @@ async function describeNpmDiffs(changes, options = {}) {
     const sections = [];
     const withoutFacts = [];
     for (const change of registry.slice(0, MAX_PACKAGES)) {
-        const heading = `### ${(0, format_1.code)(change.name)} ` +
-            (change.previous === undefined
-                ? `${versionText(change.version)}, new`
-                : `${versionText(change.previous)} → ${versionText(change.version)}`);
+        const title = (0, format_1.heading)(change.name, change.previous, change.version, npm_registry_1.isPackageVersion);
         let body;
         try {
             checkTime();
@@ -86549,24 +86806,19 @@ async function describeNpmDiffs(changes, options = {}) {
         }
         if (change.previousElsewhere)
             body.unshift(MOVED_REGISTRY_LINE);
-        sections.push([heading, "", ...body].join("\n"));
+        sections.push([title, "", ...body].join("\n"));
     }
     const parts = [...sections];
     if (withoutFacts.length > 0) {
-        const noun = sections.length > 0 ? ["more package", "more packages"] : ["package", "packages"];
-        parts.push(`${(0, format_1.plural)(withoutFacts.length, noun[0], noun[1])} changed with nothing to report: ` +
-            `${(0, format_1.listed)(withoutFacts, MAX_NAMES)}.`);
+        parts.push((0, format_1.nothingToReport)(withoutFacts, sections.length > 0, ["package", "packages"], MAX_NAMES));
     }
     if (elsewhere.length > 0) {
         const names = elsewhere.map((change) => change.name);
         parts.push(`Not checked, not from the public npm registry: ${(0, format_1.listed)(names, MAX_NAMES)}.`);
     }
     const rest = registry.length - MAX_PACKAGES;
-    if (rest > 0) {
-        parts.push(rest === 1
-            ? "1 more package was not checked."
-            : `${(0, format_1.count)(rest)} more packages were not checked.`);
-    }
+    if (rest > 0)
+        parts.push((0, format_1.moreNotChecked)(rest, "package", "packages"));
     return [
         "## npm package diff",
         "",
@@ -86933,12 +87185,8 @@ const MAX_FILES = 3;
 // (`1.0+x_y-z`). An underscore stands only between letters or digits, where markdown doesn't read
 // it as emphasis.
 const PLAIN_VERSION = /^(?:[0-9A-Za-z.+!-]|(?<=[0-9A-Za-z])_(?=[0-9A-Za-z])){1,64}$/;
-/**
- * A version as it can stand in a line of markdown: as it is when PLAIN_VERSION matches, else a code
- * span.
- */
-function versionText(version) {
-    return PLAIN_VERSION.test(version) ? version : (0, format_1.code)(version);
+function isPlainVersion(version) {
+    return PLAIN_VERSION.test(version);
 }
 function bumpsToCheck(dependencies) {
     const seen = new Set();
@@ -86988,11 +87236,8 @@ function renderDiff(diff) {
     const [filesBefore, filesAfter] = diff.pythonFiles;
     lines.push(`- Python files: ${(0, format_1.count)(filesBefore)} before, ${(0, format_1.count)(filesAfter)} after.`);
     const { notRead, notCompared } = diff;
-    if (notRead.length > 0) {
-        const [verb, whose] = notRead.length === 1 ? ["was", "its"] : ["were", "their"];
-        lines.push(`- ${(0, format_1.plural)(notRead.length, "file", "files")} ${verb} too large to read, so ${whose} ` +
-            `uses were not checked: ${(0, format_1.listed)(notRead, MAX_FILES)}.`);
-    }
+    if (notRead.length > 0)
+        lines.push((0, format_1.tooLargeToRead)(notRead, MAX_FILES));
     if (notCompared.length > 0) {
         const [verb, whose] = notCompared.length === 1 ? ["was", "its"] : ["were", "their"];
         lines.push(`- ${(0, format_1.plural)(notCompared.length, "file", "files")} did not fully parse or ${verb} too ` +
@@ -87011,10 +87256,10 @@ async function describeBump(bump, fetchFn, checkTime) {
 /**
  * Describes what changed inside each pip and uv package a pull request bumps, from the wheels on
  * PyPI. Checks at most MAX_PACKAGES packages per call. Stops before the next package, or the next
- * file of a package, once TIME_LIMIT_MS has passed since the first call in the process that had
- * a package to check. Returns markdown for
- * the check details, or undefined when there is nothing to check. Never throws: a package that
- * can't be checked gets its reason instead.
+ * file of a package, once the time limit of the run has passed. The limit starts at the first call
+ * in the process that had a package to check, or at the first read of `describeDependencyDiffs`.
+ * Returns markdown for the check details, or undefined when there is nothing to check. Never
+ * throws: a package that can't be checked gets its reason instead.
  */
 async function describePackageDiffs(dependencies, options = {}) {
     const bumps = bumpsToCheck(dependencies);
@@ -87023,7 +87268,7 @@ async function describePackageDiffs(dependencies, options = {}) {
     const checkTime = (0, format_1.startClock)(options.now ?? Date.now);
     const sections = [];
     for (const bump of bumps.slice(0, MAX_PACKAGES)) {
-        const heading = `### ${(0, format_1.code)(bump.name)} ${versionText(bump.previous)} → ${versionText(bump.version)}`;
+        const title = (0, format_1.heading)(bump.name, bump.previous, bump.version, isPlainVersion);
         let body;
         try {
             checkTime();
@@ -87032,14 +87277,11 @@ async function describePackageDiffs(dependencies, options = {}) {
         catch (error) {
             body = [(0, format_1.notChecked)(error)];
         }
-        sections.push([heading, "", ...body].join("\n"));
+        sections.push([title, "", ...body].join("\n"));
     }
     const rest = bumps.length - MAX_PACKAGES;
-    if (rest > 0) {
-        sections.push(rest === 1
-            ? "1 more package was not checked."
-            : `${(0, format_1.count)(rest)} more packages were not checked.`);
-    }
+    if (rest > 0)
+        sections.push((0, format_1.moreNotChecked)(rest, "package", "packages"));
     return [
         "## Package diff",
         "",

@@ -1,6 +1,7 @@
 import {
   byteSize,
   code,
+  notChecked,
   plain,
   resetPackageDiffClock,
   startClock,
@@ -84,5 +85,21 @@ describe("plain", () => {
 describe("code", () => {
   it("wraps one-line text in a code span", () => {
     expect(code("a`\nb")).toBe("`a' b`");
+  });
+});
+
+describe("notChecked", () => {
+  it("puts the message of an error in a code span with no full stop after it", () => {
+    expect(notChecked(new Error("No such version (HTTP 404)."))).toBe(
+      "Not checked: `No such version (HTTP 404).`"
+    );
+  });
+
+  it("uses the text of a thrown value that is not an error", () => {
+    expect(notChecked("timed out")).toBe("Not checked: `timed out`");
+  });
+
+  it.each(["", "  "])("gives no reason for an error with the message %j", (message) => {
+    expect(notChecked(new Error(message))).toBe("Not checked.");
   });
 });

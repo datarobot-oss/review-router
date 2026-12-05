@@ -62,11 +62,12 @@ function storageLocation(location: string | null | undefined): string | undefine
  * when the path is not a valid Go module path or the version is not a valid Go version. Sends
  * every request with `redirect: "manual"` and gives it TIMEOUT_MS. Follows one redirect (status
  * 301, 302, 303, 307 or 308), only when `Location` is an absolute HTTPS URL on
- * storage.googleapis.com. Throws for any other redirect and for a second redirect. Also throws
- * when the proxy has no such version, when the download fails, or when the zip is over
- * MAX_ZIP_BYTES, which it checks in `content-length` of the response that carries the body before
- * it reads the body and again on the body. It reads a streamed body chunk by chunk and stops at
- * the limit. The error messages never include the redirect URL, which carries a signature.
+ * storage.googleapis.com without user info. Throws for any other redirect and for a second
+ * redirect. Also throws when the proxy has no such version, when the download fails, or when the
+ * zip is over MAX_ZIP_BYTES, which it checks in `content-length` of the response that carries the
+ * body before it reads the body and again on the body. It reads a streamed body chunk by chunk
+ * and stops at the limit. The error messages never include the redirect URL, which carries a
+ * signature.
  */
 export async function fetchModuleZip(
   path: string,

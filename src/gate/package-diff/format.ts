@@ -73,6 +73,15 @@ export function code(text: string): string {
   return `\`${plain(text)}\``;
 }
 
+/**
+ * The line for a package that the diff couldn't check: the message of `error` as a code span, or
+ * only "Not checked." when the message is blank.
+ */
+export function notChecked(error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  return reason.trim() === "" ? "Not checked." : `Not checked: ${code(reason)}`;
+}
+
 /** The first `limit` items as code spans, then a count of the rest. */
 export function listed(items: string[], limit: number): string {
   const shown = items.slice(0, limit).map(code).join(", ");

@@ -1,6 +1,14 @@
 import { DependencyFacts } from "../dependabot";
 import { diffSnapshots, PackageDiff, snapshotWheel } from "./diff";
-import { code, count, listed, plural, resetPackageDiffClock, startClock } from "./format";
+import {
+  code,
+  count,
+  listed,
+  notChecked,
+  plural,
+  resetPackageDiffClock,
+  startClock,
+} from "./format";
 import { FetchFn, fetchWheel } from "./pypi";
 
 // Callers that reset the shared clock import it from here.
@@ -137,8 +145,7 @@ export async function describePackageDiffs(
       checkTime();
       body = await describeBump(bump, options.fetchFn, checkTime);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      body = [`Not checked: ${code(reason)}.`];
+      body = [notChecked(error)];
     }
     sections.push([heading, "", ...body].join("\n"));
   }

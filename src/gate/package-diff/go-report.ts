@@ -1,4 +1,4 @@
-import { byteSize, code, count, listed, plural, startClock } from "./format";
+import { byteSize, code, count, listed, notChecked, plural, startClock } from "./format";
 import { diffModules, GoDiff, hasGoFacts } from "./go-diff";
 import { fetchModuleZip, isModuleVersion } from "./go-proxy";
 import { ModuleZip, openModuleZip } from "./go-zip";
@@ -150,8 +150,7 @@ export async function describeGoDiffs(
       }
       body = renderDiff(diff);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      body = [`Not checked: ${code(reason)}.`];
+      body = [notChecked(error)];
     }
     sections.push([heading, "", ...body].join("\n"));
   }

@@ -197,6 +197,18 @@ describe("addAdvisories", () => {
     expect(result[100].advisories).toEqual(["MAL-2025-1"]);
   });
 
+  it("looks up the repositories of the first 100 Go modules only", async () => {
+    const goDeps = Array.from({ length: 150 }, (_, i) =>
+      dep({ name: `github.com/o/m${i}`, ecosystem: "go_modules" })
+    );
+    const publicGoModules = jest.fn(async (_paths: string[]) => new Set<string>());
+
+    await addAdvisories(goDeps, { fetchFn: osv(), publicGoModules });
+
+    expect(publicGoModules.mock.calls[0][0]).toHaveLength(100);
+    expect(publicGoModules.mock.calls[0][0][99]).toBe("github.com/o/m99");
+  });
+
   it("asks about the first 100 bumps only", async () => {
     const deps = Array.from({ length: 101 }, (_, i) => dep({ name: `p${i}` }));
     const fetchFn = osv(...Array.from({ length: 100 }, () => []));

@@ -102,7 +102,10 @@ export async function addAdvisories(
   const result = dependencies.map((dep) => ({ ...dep }));
   if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) return result;
   const supported = result.filter((dep) => dep.version && OSV_ECOSYSTEMS.has(dep.ecosystem));
-  const goPaths = supported.filter((dep) => dep.ecosystem === GO_ECOSYSTEM).map((dep) => dep.name);
+  const goPaths = supported
+    .filter((dep) => dep.ecosystem === GO_ECOSYSTEM)
+    .slice(0, MAX_ADVISORY_QUERIES)
+    .map((dep) => dep.name);
   let publicGo = new Set<string>();
   try {
     if (goPaths.length > 0 && options.publicGoModules) {

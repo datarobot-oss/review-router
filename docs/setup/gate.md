@@ -34,6 +34,7 @@ The family passes a pull request when all of these hold:
 - The pull request changes at most `max_changed_files` files.
 - Every dependency in the commit metadata passes the dependency settings and rules below. A grouped update passes only when each of its dependencies does. A commit whose metadata is missing or unreadable sends the whole pull request to a person.
 - No new version is one that OSV lists as malicious. See [Known advisories](#known-advisories).
+- Every new version is old enough and kept the provenance of the previous version. See [Release age and provenance](#release-age-and-provenance).
 
 An account that pushes to the Dependabot branch moves the pull request to the approval rule. That includes a person, a merge commit from the **Update branch** button, and an automation that commits to the branch, such as a CI job that rebuilds generated files.
 
@@ -85,6 +86,9 @@ Set these in `defaults`, or in a rule to change them for the dependencies it mat
 | `unknown_update_type`   | `derive`                              | When the metadata has no update type, `derive` it from the two versions, or send the dependency to a `human`. Indirect dependencies and some security updates have none.                                                                                        |
 | `zero_minor_is_major`   | `true`                                | Count a minor bump below version 1.0 as a major bump.                                                                                                                                                                                                           |
 | `allow_prerelease`      | `false`                               | Pass a prerelease version. A hyphen after the numbers (`1.0.0-M1`, `21-ea`, a Go pseudo-version), a suffix such as `2.0.0b1`, and words such as `.dev` all count.                                                                                               |
+| `min_release_age`       | `3`                                   | Fewest days since the new version was published, 0 to 365. `0` turns the age check off. See [Release age and provenance](#release-age-and-provenance).                                                                                                          |
+| `unknown_release_age`   | `human`                               | What happens when the publish time is unknown: `human` or `pass`.                                                                                                                                                                                               |
+| `provenance_change`     | `human`                               | What happens when the new version has no provenance while the previous version had it, or names another source repository: `human` or `pass`.                                                                                                                   |
 
 The gate builds the score lookup from the dependency name, ecosystem and the two versions, so grouped updates get a score too. It asks `dependabot-badges.githubapp.com` for at most 30 dependencies per pull request and only when a setting needs the score. A failed or missing answer counts as no score. A runner that can't reach that host sends every dependency to a person, unless `min_compatibility` is `0`, `unknown_compatibility` is `pass`, or a rule passes the dependency. After 3 failed requests in a row the gate stops asking for the rest of the run, and it never follows a redirect.
 
@@ -103,6 +107,25 @@ The check summary names the rule that decided each dependency.
 Rules change the risk settings only. They never change who may be the author, the push history, the commit signatures, the `.github/` block, `allowed_paths`, or the hold on a malicious version.
 
 A policy file with an error leaves the repository in the gate with no family. Approvals by a person still pass.
+
+### Release age and provenance
+
+Most malicious versions on npm and PyPI are found and removed within days. A version published with a stolen maintainer token usually lacks the provenance that the earlier versions had. For each pip, uv, npm or Go dependency, the gate asks [deps.dev](https://deps.dev) when the new version was published and which verified provenance the new and the previous version have.
+
+- A new version younger than `min_release_age` waits. The `Bouncer` result says when the version is old enough. The scheduled run passes the pull request after that time if nothing else holds it, so set a schedule (see [Add the workflows](#add-the-workflows)). The Review Router doesn't route a pull request that only waits for time. A person with write access can approve it sooner.
+- A new version without provenance, when the previous version had it, goes to a person. So does a new version whose provenance names another source repository than the previous version's. Go modules have no provenance, so only their age counts.
+- For npm, the gate also reads the npm user that published each version from the registry. When another user published the new version, the `Bouncer` summary shows a warning. The warning doesn't change the decision, because packages with several maintainers change publishers often.
+
+A rule with the action `pass` skips these checks, like the other settings. A package from a private index or registry has no publish time on deps.dev, so it goes to a person under `unknown_release_age: human`. Set `unknown_release_age: pass` in a rule for those names:
+
+```yaml
+dependabot:
+  rules:
+    - match: { dependency: "corp-*" }
+      unknown_release_age: pass
+```
+
+The gate looks up at most 50 dependencies per pull request, in batches of 10, and only when a setting needs the facts. A dependency past that limit has an unknown publish time. It sends a Go module only when the Go diff counts it as public. A failed lookup counts as an unknown fact: an unknown publish time follows `unknown_release_age`, and unknown provenance passes. After 3 failed requests in a row to `api.deps.dev` or `registry.npmjs.org`, the gate stops asking that host for the rest of the run, and it never follows a redirect.
 
 ### Known advisories
 

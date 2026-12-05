@@ -191,6 +191,8 @@ const policy = (body = ""): DependabotPolicy => {
   return parsed;
 };
 
+const LONG_AGO = { publishedAt: Date.parse("2020-01-01T00:00:00Z"), provenance: false };
+
 const dep = (over: Partial<DependencyFacts> = {}): DependencyFacts => ({
   name: "pypdf",
   ecosystem: "pip",
@@ -199,6 +201,7 @@ const dep = (over: Partial<DependencyFacts> = {}): DependencyFacts => ({
   version: "6.0.1",
   previous: "6.0.0",
   compatibility: 90,
+  released: LONG_AGO,
   ...over,
 });
 
@@ -395,6 +398,118 @@ describe("evaluateDependencies with settings", () => {
   });
 });
 
+describe("evaluateDependencies with release facts", () => {
+  const NOW = Date.parse("2026-12-05T12:00:00Z");
+  const HOUR = 60 * 60 * 1000;
+  const at = (over: Partial<DependencyFacts>, body = "") =>
+    evaluateDependencies([dep(over)], policy(body), NOW);
+  const young = (hours: number) => ({ publishedAt: NOW - hours * HOUR, provenance: false });
+
+  it("waits for a version younger than the minimum age, and says until when", () => {
+    const result = at({ released: young(5) });
+
+    expect(result).toEqual({
+      ok: false,
+      why: "`pypdf`: 6.0.1 was published 5 hours ago, under the 3-day minimum.",
+      waitUntil: NOW - 5 * HOUR + 72 * HOUR,
+    });
+  });
+
+  it("passes a version exactly at the minimum age", () => {
+    expect(at({ released: young(72) }).ok).toBe(true);
+  });
+
+  it("counts the age in days from 2 days on", () => {
+    expect(failed(at({ released: young(50) }, "  defaults:\n    min_release_age: 7"))).toBe(
+      "`pypdf`: 6.0.1 was published 2 days ago, under the 7-day minimum."
+    );
+  });
+
+  it("sends a version with an unknown publish time to a person unless the policy allows it", () => {
+    const result = at({ released: undefined });
+
+    expect(result).toEqual({
+      ok: false,
+      why: "`pypdf`: the publish time of 6.0.1 is unknown.",
+    });
+    expect(at({ released: undefined }, "  defaults:\n    unknown_release_age: pass").ok).toBe(true);
+  });
+
+  it("doesn't check the age when the minimum is 0", () => {
+    expect(at({ released: young(1) }, "  defaults:\n    min_release_age: 0").ok).toBe(true);
+  });
+
+  it("doesn't check the age of an ecosystem the gate can't look up", () => {
+    const body = "  defaults:\n    ecosystems: [github_actions]";
+
+    expect(at({ ecosystem: "github_actions", released: undefined }, body).ok).toBe(true);
+  });
+
+  it("sends a version that lost the provenance of the previous one to a person", () => {
+    const result = at({
+      previousRelease: { provenance: true, sourceRepository: "github.com/org/repo" },
+    });
+
+    expect(failed(result)).toBe("`pypdf`: 6.0.1 has no provenance, 6.0.0 had it.");
+    expect(result).not.toHaveProperty("waitUntil");
+  });
+
+  it("sends a version built from another repository to a person", () => {
+    const result = at({
+      released: { ...LONG_AGO, provenance: true, sourceRepository: "github.com/evil/repo" },
+      previousRelease: { provenance: true, sourceRepository: "github.com/org/repo" },
+    });
+
+    expect(failed(result)).toBe(
+      "`pypdf`: 6.0.1 was built from github.com/evil/repo, 6.0.0 from github.com/org/repo."
+    );
+  });
+
+  it("passes a provenance change when the policy allows it", () => {
+    const lost = { previousRelease: { provenance: true } };
+
+    expect(at(lost, "  defaults:\n    provenance_change: pass").ok).toBe(true);
+  });
+
+  it("passes a version without provenance when the previous version is unknown", () => {
+    expect(at({ previousRelease: undefined }).ok).toBe(true);
+  });
+
+  it("waits until the youngest version of a group is old enough", () => {
+    const result = evaluateDependencies(
+      [dep({ released: young(5) }), dep({ name: "other", released: young(1) })],
+      policy(),
+      NOW
+    );
+
+    expect(result).toMatchObject({ ok: false, waitUntil: NOW - 1 * HOUR + 72 * HOUR });
+  });
+
+  it("sends a group to a person when one version is too new and another fails a setting", () => {
+    const result = evaluateDependencies(
+      [dep({ released: young(5) }), dep({ name: "other", updateType: "major" })],
+      policy(),
+      NOW
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result).not.toHaveProperty("waitUntil");
+  });
+
+  it("sends a version that is too new and fails a setting to a person for the setting", () => {
+    const result = at({ released: young(5), updateType: "major" });
+
+    expect(failed(result)).toBe("`pypdf`: the update type major is not allowed.");
+    expect(result).not.toHaveProperty("waitUntil");
+  });
+
+  it("lets a pass rule skip the age and provenance checks", () => {
+    const body = "  rules:\n    - match: { dependency: pypdf }\n      action: pass";
+
+    expect(at({ released: young(1), previousRelease: { provenance: true } }, body).ok).toBe(true);
+  });
+});
+
 describe("evaluateDependencies with rules", () => {
   const rule = (match: string, rest: string) =>
     `  rules:\n    - match: { ${match} }\n${rest
@@ -557,7 +672,11 @@ describe("evaluateDependencies with rules", () => {
 
 describe("evaluateDependencies on real Dependabot commits", () => {
   const real = (name: string, ecosystem: string, compatibility = 85) =>
-    parseDependencies([fixture(name)], ecosystem).map((d) => ({ ...d, compatibility }));
+    parseDependencies([fixture(name)], ecosystem).map((d) => ({
+      ...d,
+      compatibility,
+      released: LONG_AGO,
+    }));
 
   it("passes a security-style pip update with no update type, by deriving a patch from the versions", () => {
     expect(verdict(real("pip-no-update-type", "pip")).ok).toBe(true);
@@ -576,7 +695,10 @@ describe("evaluateDependencies on real Dependabot commits", () => {
   });
 
   it("sends a pip update with no score to a person unless the policy allows it", () => {
-    const unscored = parseDependencies([fixture("pip-minor")], "pip");
+    const unscored = parseDependencies([fixture("pip-minor")], "pip").map((d) => ({
+      ...d,
+      released: LONG_AGO,
+    }));
     expect(verdict(unscored).ok).toBe(false);
     expect(verdict(unscored, "  defaults:\n    unknown_compatibility: pass").ok).toBe(true);
   });

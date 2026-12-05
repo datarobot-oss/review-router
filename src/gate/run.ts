@@ -144,6 +144,7 @@ async function gatePull(
     if (number === undefined) throw new Error("The merge queue entry names no pull request.");
     const found = await collectFacts(octokit, owner, repo, number, {
       fetchCompatibility: enrollment.policy.dependabot?.usesCompatibility === true,
+      fetchReleases: enrollment.policy.dependabot?.usesReleaseFacts === true,
     });
     sha = queueSha ?? found.facts.headSha;
     if (found.baseRef !== defaultBranch || found.state !== "open") {
@@ -152,8 +153,8 @@ async function gatePull(
     }
     const decided = withPolicyNote(decideGate(found.facts, enrollment.policy), enrollment);
     // A merge queue entry fails at once: a pending check would hold the queue until its timeout.
-    const decision: GateDecision =
-      !queueSha && decided.reason === "needs-approval" ? { ...decided, pending: true } : decided;
+    const waits = decided.reason === "needs-approval" || decided.reason === "cooling-down";
+    const decision: GateDecision = !queueSha && waits ? { ...decided, pending: true } : decided;
 
     // A push during the evaluation makes the result stale. The push triggers its own run.
     if (!queueSha && (await currentHead(octokit, owner, repo, number)) !== found.facts.headSha) {

@@ -41,7 +41,7 @@ export interface GateFacts {
 }
 
 export type GateReason =
-  "approved" | "dependabot" | "changes-requested" | "needs-approval" | "error";
+  "approved" | "dependabot" | "changes-requested" | "needs-approval" | "cooling-down" | "error";
 
 export interface GateDecision {
   conclusion: "success" | "action_required";
@@ -55,7 +55,7 @@ export interface GateDecision {
   pending?: true;
 }
 
-type FamilyResult = { ok: true; summary: string } | { ok: false; why: string };
+type FamilyResult = { ok: true; summary: string } | { ok: false; why: string; waitUntil?: number };
 
 function commitUsers(facts: GateFacts): Set<string> {
   const users = new Set<string>();
@@ -89,7 +89,40 @@ function findChangeRequest(facts: GateFacts): string | undefined {
   )?.user;
 }
 
-function evaluateDependabot(facts: GateFacts, policy: DependabotPolicy | undefined): FamilyResult {
+/**
+ * A warning for each npm dependency whose new version another npm user published than the
+ * previous one, or undefined when there is none.
+ */
+function publisherWarning(dependencies: DependencyFacts[]): string | undefined {
+  const changes = dependencies.filter(
+    (dep) =>
+      dep.released?.publisher !== undefined &&
+      dep.previousRelease?.publisher !== undefined &&
+      dep.released.publisher !== dep.previousRelease.publisher
+  );
+  if (changes.length === 0) return undefined;
+  const listed = changes
+    .map(
+      (dep) =>
+        `\`${dep.name}\`: \`${dep.released?.publisher}\`, the previous version \`${dep.previousRelease?.publisher}\``
+    )
+    .join("; ");
+  return (
+    `**Warning:** another npm user published the new version of ${listed}. A package with ` +
+    "several maintainers does this, and so does a stolen token. Check the release before you approve."
+  );
+}
+
+/** A time in milliseconds since the epoch as `2026-12-08 07:00 UTC`. */
+function utcMinute(ms: number): string {
+  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+function evaluateDependabot(
+  facts: GateFacts,
+  policy: DependabotPolicy | undefined,
+  now: number
+): FamilyResult {
   if (facts.author !== DEPENDABOT_LOGIN || facts.authorType !== "Bot") {
     return { ok: false, why: "The author is not Dependabot." };
   }
@@ -130,17 +163,24 @@ function evaluateDependabot(facts: GateFacts, policy: DependabotPolicy | undefin
   const outside = facts.files.find((file) => !matchesAny(file, policy.allowedPaths));
   if (outside) return { ok: false, why: `\`${outside}\` is outside the allowed paths.` };
 
-  const dependencies = evaluateDependencies(facts.dependencies, policy);
-  if (!dependencies.ok) return { ok: false, why: dependencies.why };
+  const dependencies = evaluateDependencies(facts.dependencies, policy, now);
+  if (!dependencies.ok) return dependencies;
   return { ok: true, summary: dependencies.summary };
 }
 
 /**
  * Decides the "Bouncer" state of one pull request from plain facts.
  * Order: a writer's change request blocks, a person's approval passes, a policy family
- * passes, everything else waits for a person.
+ * passes, a Dependabot update whose only problem is a version younger than its minimum age waits
+ * for time to pass ("cooling-down"), everything else waits for a person. Adds a warning to the
+ * summary of a Dependabot pull request when another npm user published a new version than the
+ * previous one. `now` is the time the release ages count to.
  */
-export function decideGate(facts: GateFacts, policy: GatePolicy): GateDecision {
+export function decideGate(
+  facts: GateFacts,
+  policy: GatePolicy,
+  now: number = Date.now()
+): GateDecision {
   const changeRequester = findChangeRequest(facts);
   if (changeRequester) {
     return {
@@ -161,13 +201,28 @@ export function decideGate(facts: GateFacts, policy: GatePolicy): GateDecision {
     };
   }
 
-  const family = evaluateDependabot(facts, policy.dependabot);
+  const family = evaluateDependabot(facts, policy.dependabot, now);
+  const warning =
+    facts.author === DEPENDABOT_LOGIN ? publisherWarning(facts.dependencies) : undefined;
+  const withWarning = (summary: string) => (warning ? `${summary}\n\n${warning}` : summary);
   if (family.ok) {
     return {
       conclusion: "success",
       reason: "dependabot",
       title: "Dependabot update",
-      summary: family.summary,
+      summary: withWarning(family.summary),
+    };
+  }
+  if (family.waitUntil !== undefined) {
+    return {
+      conclusion: "action_required",
+      reason: "cooling-down",
+      title: "Waiting for new versions to age",
+      summary: withWarning(
+        `${family.why} The gate passes the pull request on its first scheduled run after ` +
+          `${utcMinute(family.waitUntil)}, if nothing else changes. A person with write access ` +
+          "can approve it sooner."
+      ),
     };
   }
 
@@ -176,6 +231,8 @@ export function decideGate(facts: GateFacts, policy: GatePolicy): GateDecision {
     conclusion: "action_required",
     reason: "needs-approval",
     title: "Waiting for an approval",
-    summary: `A person with write access, other than the author and committers, must approve the latest commit.${why}`,
+    summary: withWarning(
+      `A person with write access, other than the author and committers, must approve the latest commit.${why}`
+    ),
   };
 }

@@ -4,6 +4,7 @@ import { hasGateCheck, postGateCheck } from "../../src/gate/check";
 import { collectFacts, currentHead } from "../../src/gate/facts";
 import { loadEnrollment } from "../../src/gate/enroll";
 import { GateFacts } from "../../src/gate/decide";
+import { parsePolicy } from "../../src/gate/policy";
 import { describeDependencyDiffs } from "../../src/gate/package-diff";
 import { describeAdvisories } from "../../src/gate/advisories";
 import * as core from "@actions/core";
@@ -339,6 +340,7 @@ describe("runGate", () => {
     await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
     expect(collectFacts).toHaveBeenLastCalledWith(expect.anything(), "o", "r", 7, {
       fetchCompatibility: true,
+      fetchReleases: false,
     });
 
     const withoutScores = { policy: { dependabot: { usesCompatibility: false } } };
@@ -346,13 +348,70 @@ describe("runGate", () => {
     await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
     expect(collectFacts).toHaveBeenLastCalledWith(expect.anything(), "o", "r", 7, {
       fetchCompatibility: false,
+      fetchReleases: false,
     });
 
     jest.mocked(loadEnrollment).mockResolvedValue({ policy: {} });
     await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
     expect(collectFacts).toHaveBeenLastCalledWith(expect.anything(), "o", "r", 7, {
       fetchCompatibility: false,
+      fetchReleases: false,
     });
+  });
+
+  it("asks for release facts only when the policy uses them", async () => {
+    const withReleases = { policy: { dependabot: { usesReleaseFacts: true } } };
+    jest.mocked(loadEnrollment).mockResolvedValue(withReleases as never);
+
+    await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
+
+    expect(collectFacts).toHaveBeenLastCalledWith(expect.anything(), "o", "r", 7, {
+      fetchCompatibility: false,
+      fetchReleases: true,
+    });
+  });
+
+  it("posts a pull request that waits for its versions to age as pending", async () => {
+    const youngBump: GateFacts = {
+      author: "dependabot[bot]",
+      authorType: "Bot",
+      isFork: false,
+      headRef: "dependabot/pip/pypdf-6.0.1",
+      headSha: "h1",
+      files: ["requirements.txt"],
+      changedFileCount: 1,
+      pushers: ["dependabot[bot]"],
+      commits: [
+        {
+          authorLogin: "dependabot[bot]",
+          committerLogin: "web-flow",
+          verified: true,
+          message: "x",
+        },
+      ],
+      dependencies: [
+        {
+          name: "pypdf",
+          ecosystem: "pip",
+          dependencyType: "direct:production",
+          updateType: "patch",
+          version: "6.0.1",
+          compatibility: 90,
+          released: { publishedAt: Date.now() - 60 * 60 * 1000, provenance: false },
+        },
+      ],
+      reviews: [],
+    };
+    jest.mocked(collectFacts).mockResolvedValue(found({ facts: youngBump }));
+    jest.mocked(loadEnrollment).mockResolvedValue({
+      policy: parsePolicy("dependabot:\n  allowed_paths: [requirements.txt]"),
+    });
+
+    await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
+
+    expect(jest.mocked(postGateCheck).mock.calls[0][4]).toEqual(
+      expect.objectContaining({ reason: "cooling-down", pending: true })
+    );
   });
 
   it("skips a pull request for another base branch", async () => {

@@ -12,6 +12,7 @@ const DEPENDENCY_TYPES: readonly DependencyType[] = [
   "indirect",
 ];
 const DEFAULT_MAX_CHANGED_FILES = 10;
+const MAX_RELEASE_AGE_DAYS = 365;
 
 // Ecosystem names as they appear in Dependabot branches, `dependabot/<ecosystem>/...`. Only
 // npm_and_yarn, pip, uv, go_modules and github_actions were checked against real branches.
@@ -59,6 +60,11 @@ export interface DependencySettings {
   /** Below 1.0 a minor bump can break, so it counts as a major one. */
   zeroMinorIsMajor: boolean;
   allowPrerelease: boolean;
+  /** Fewest days since the new version was published. 0 turns the age check off. */
+  minReleaseAge: number;
+  unknownReleaseAge: "human" | "pass";
+  /** What a new version gets that lost the provenance of the previous one or its source repository. */
+  provenanceChange: "human" | "pass";
 }
 
 export const DEFAULT_SETTINGS: DependencySettings = {
@@ -70,6 +76,9 @@ export const DEFAULT_SETTINGS: DependencySettings = {
   unknownUpdateType: "derive",
   zeroMinorIsMajor: true,
   allowPrerelease: false,
+  minReleaseAge: 3,
+  unknownReleaseAge: "human",
+  provenanceChange: "human",
 };
 
 export interface RuleMatch {
@@ -95,6 +104,8 @@ export interface DependabotPolicy {
   rules: DependencyRule[];
   /** True when a score is needed anywhere, so the gate fetches it only then. */
   usesCompatibility: boolean;
+  /** True when a release age or provenance check is on anywhere, so the gate looks them up only then. */
+  usesReleaseFacts: boolean;
 }
 
 /** What a repository allows the gate to pass without a person's approval. */
@@ -149,6 +160,9 @@ const SETTING_KEYS = [
   "unknown_update_type",
   "zero_minor_is_major",
   "allow_prerelease",
+  "min_release_age",
+  "unknown_release_age",
+  "provenance_change",
 ] as const;
 
 /** Reads the setting keys of a record. Only the keys present end up in the result. */
@@ -191,6 +205,28 @@ function parseSettings(where: string, raw: Record<string, unknown>): Partial<Dep
       raw.unknown_update_type,
       ["derive", "human"] as const
     );
+  }
+  if (raw.min_release_age !== undefined) {
+    const days = raw.min_release_age;
+    if (
+      typeof days !== "number" ||
+      !Number.isInteger(days) ||
+      days < 0 ||
+      days > MAX_RELEASE_AGE_DAYS
+    ) {
+      throw new Error(
+        `${where}.min_release_age must be a whole number of days from 0 to ${MAX_RELEASE_AGE_DAYS}`
+      );
+    }
+    settings.minReleaseAge = days;
+  }
+  for (const [key, field] of [
+    ["unknown_release_age", "unknownReleaseAge"],
+    ["provenance_change", "provenanceChange"],
+  ] as const) {
+    if (raw[key] !== undefined) {
+      settings[field] = enumValue(`${where}.${key}`, raw[key], ["human", "pass"] as const);
+    }
   }
   for (const [key, field] of [
     ["zero_minor_is_major", "zeroMinorIsMajor"],
@@ -301,7 +337,17 @@ function parseDependabot(raw: unknown): DependabotPolicy | undefined {
   const usesCompatibility =
     defaults.minCompatibility > 0 ||
     rules.some((rule) => (rule.settings.minCompatibility ?? 0) > 0);
-  return { allowedPaths: paths, maxChangedFiles: limit, defaults, rules, usesCompatibility };
+  const usesReleaseFacts = [defaults, ...rules.map((rule) => rule.settings)].some(
+    (settings) => (settings.minReleaseAge ?? 0) > 0 || settings.provenanceChange === "human"
+  );
+  return {
+    allowedPaths: paths,
+    maxChangedFiles: limit,
+    defaults,
+    rules,
+    usesCompatibility,
+    usesReleaseFacts,
+  };
 }
 
 /**

@@ -15,6 +15,8 @@ const policy: GatePolicy = parsePolicy(
 
 const noFamilies: GatePolicy = {};
 
+const LONG_AGO = { publishedAt: Date.parse("2020-01-01T00:00:00Z"), provenance: false };
+
 const dependency = (over: Partial<DependencyFacts> = {}): DependencyFacts => ({
   name: "pypdf",
   ecosystem: "pip",
@@ -23,6 +25,7 @@ const dependency = (over: Partial<DependencyFacts> = {}): DependencyFacts => ({
   version: "6.0.1",
   previous: "6.0.0",
   compatibility: 90,
+  released: LONG_AGO,
   ...over,
 });
 
@@ -388,5 +391,89 @@ describe("explanations", () => {
   it("names the approver on a pass", () => {
     const decision = decideGate(humanFacts({ reviews: [review()] }), policy);
     expect(decision.summary).toContain("@bob");
+  });
+});
+
+describe("young versions", () => {
+  const NOW = Date.parse("2026-12-05T12:00:00Z");
+  const HOUR = 60 * 60 * 1000;
+  const youngFacts = (hours: number, over: Partial<GateFacts> = {}) =>
+    dependabotFacts({
+      dependencies: [
+        dependency({ released: { publishedAt: NOW - hours * HOUR, provenance: false } }),
+      ],
+      ...over,
+    });
+
+  it("waits, without asking a person, for a Dependabot update whose only problem is a young version", () => {
+    const decision = decideGate(youngFacts(5), policy, NOW);
+
+    expect(decision).toEqual({
+      conclusion: "action_required",
+      reason: "cooling-down",
+      title: "Waiting for new versions to age",
+      summary:
+        "`pypdf`: 6.0.1 was published 5 hours ago, under the 3-day minimum. " +
+        "The gate passes the pull request on its first scheduled run after 2026-12-08 07:00 UTC, " +
+        "if nothing else changes. A person with write access can approve it sooner.",
+    });
+  });
+
+  it("passes a young version that a person approved", () => {
+    expect(decideGate(youngFacts(5, { reviews: [review()] }), policy, NOW).reason).toBe("approved");
+  });
+
+  it("passes the same update once the version is old enough", () => {
+    expect(decideGate(youngFacts(72), policy, NOW).reason).toBe("dependabot");
+  });
+});
+
+describe("npm publisher warning", () => {
+  const npmDependency = (before: string | undefined, after: string | undefined) =>
+    dependency({
+      name: "left-pad",
+      ecosystem: "npm_and_yarn",
+      released: { ...LONG_AGO, publisher: after },
+      previousRelease: { provenance: false, publisher: before },
+    });
+  const npmFacts = (
+    before: string | undefined,
+    after: string | undefined,
+    over: Partial<GateFacts> = {}
+  ) =>
+    dependabotFacts({
+      headRef: "dependabot/npm_and_yarn/left-pad-1.3.1",
+      files: ["config/requirements.txt"],
+      dependencies: [npmDependency(before, after)],
+      ...over,
+    });
+  const npmPolicy = parsePolicy(
+    "dependabot:\n  allowed_paths: ['config/**']\n  defaults:\n    ecosystems: [npm_and_yarn]"
+  );
+  const WARNING =
+    "**Warning:** another npm user published the new version of `left-pad`: `mallory`, the " +
+    "previous version `alice`. A package with several maintainers does this, and so does a " +
+    "stolen token. Check the release before you approve.";
+
+  it("warns when another npm user published the new version, and still passes the update", () => {
+    const decision = decideGate(npmFacts("alice", "mallory"), npmPolicy);
+
+    expect(decision.reason).toBe("dependabot");
+    expect(decision.summary).toContain(`\n\n${WARNING}`);
+  });
+
+  it("warns the person who has to approve an update that waits for one", () => {
+    const decision = decideGate(npmFacts("alice", "mallory", { files: ["src/app.py"] }), npmPolicy);
+
+    expect(decision.reason).toBe("needs-approval");
+    expect(decision.summary).toContain(WARNING);
+  });
+
+  it.each([
+    ["the same user published both versions", "alice", "alice"],
+    ["the previous publisher is unknown", undefined, "mallory"],
+    ["the new publisher is unknown", "alice", undefined],
+  ])("doesn't warn when %s", (_case, before, after) => {
+    expect(decideGate(npmFacts(before, after), npmPolicy).summary).not.toContain("Warning");
   });
 });

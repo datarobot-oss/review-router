@@ -50,17 +50,22 @@ export interface AdvisoryOptions {
   fetchFn?: FetchFn;
 }
 
-/** The name OSV knows the package by. */
-function osvName(dep: DependencyFacts): string {
+/** The name the registries know the package by: a Python name without its extras. */
+export function bareName(dep: DependencyFacts): string {
   return OSV_ECOSYSTEMS.get(dep.ecosystem) === "PyPI"
     ? dep.name.replace(PYTHON_EXTRAS, "")
     : dep.name;
 }
 
-/** The version as OSV stores it. A Go module version starts with `v`, which Dependabot drops. */
-function osvVersion(dep: DependencyFacts): string | undefined {
-  const { version } = dep;
-  return dep.ecosystem === GO_ECOSYSTEM && version && !version.startsWith("v")
+/**
+ * A version as the registries store it. A Go module version starts with `v`, which Dependabot
+ * drops.
+ */
+export function canonicalVersion(
+  ecosystem: string,
+  version: string | undefined
+): string | undefined {
+  return ecosystem === GO_ECOSYSTEM && version && !version.startsWith("v")
     ? `v${version}`
     : version;
 }
@@ -122,8 +127,8 @@ export async function addAdvisories(
 
   const fetchFn = options.fetchFn ?? (fetch as unknown as FetchFn);
   const queries = asked.map((dep) => ({
-    package: { name: osvName(dep), ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
-    version: osvVersion(dep),
+    package: { name: bareName(dep), ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
+    version: canonicalVersion(dep.ecosystem, dep.version),
   }));
   try {
     const response = await fetchFn(OSV_URL, {

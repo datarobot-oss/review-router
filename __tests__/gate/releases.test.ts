@@ -1,0 +1,243 @@
+import { addReleaseFacts, resetReleaseBreakers } from "../../src/gate/releases";
+import { DependencyFacts } from "../../src/gate/dependabot";
+
+jest.mock("@actions/core");
+
+const dep = (over: Partial<DependencyFacts> = {}): DependencyFacts => ({
+  name: "sigstore",
+  ecosystem: "pip",
+  dependencyType: "direct:production",
+  version: "4.6.0",
+  previous: "4.5.0",
+  ...over,
+});
+
+type Init = { signal: AbortSignal; redirect: string };
+
+const attested = (repository: string) => ({
+  attestations: [
+    {
+      type: "https://docs.pypi.org/attestations/publish/v1",
+      verified: true,
+      sourceRepository: repository,
+    },
+  ],
+});
+
+/**
+ * A fake of deps.dev and the npm registry that answers each URL from `answers`: an object as JSON,
+ * an error as a failed request, and a 404 for a URL it doesn't list.
+ */
+function fake(answers: Record<string, object | Error>) {
+  return jest.fn(async (url: string, _init: Init) => {
+    const answer = answers[url];
+    if (answer instanceof Error) throw answer;
+    return {
+      ok: answer !== undefined,
+      status: answer === undefined ? 404 : 200,
+      json: async () => answer,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    };
+  });
+}
+
+const DEPS_DEV = "https://api.deps.dev/v3/systems";
+
+beforeEach(() => resetReleaseBreakers());
+
+describe("addReleaseFacts", () => {
+  it("reads the publish time and provenance of both versions from deps.dev", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.6.0`]: {
+        publishedAt: "2026-11-22T20:19:34Z",
+        ...attested("https://github.com/sigstore/sigstore-python"),
+      },
+      [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.5.0`]: {
+        publishedAt: "2026-10-01T00:00:00Z",
+        attestations: [],
+      },
+    });
+
+    const [result] = await addReleaseFacts([dep()], { fetchFn });
+
+    expect(result.released).toEqual({
+      publishedAt: Date.parse("2026-11-22T20:19:34Z"),
+      provenance: true,
+      sourceRepository: "github.com/sigstore/sigstore-python",
+    });
+    expect(result.previousRelease).toEqual({
+      publishedAt: Date.parse("2026-10-01T00:00:00Z"),
+      provenance: false,
+    });
+    expect(fetchFn.mock.calls[0][1]).toMatchObject({ redirect: "error" });
+  });
+
+  it("counts only a verified attestation as provenance", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.6.0`]: {
+        publishedAt: "2026-11-22T20:19:34Z",
+        attestations: [{ verified: false, sourceRepository: "https://github.com/evil/fork" }],
+      },
+    });
+
+    const [result] = await addReleaseFacts([dep({ previous: undefined })], { fetchFn });
+
+    expect(result.released).toEqual({
+      publishedAt: Date.parse("2026-11-22T20:19:34Z"),
+      provenance: false,
+    });
+  });
+
+  it("asks under the deps.dev system, the bare Python name and the Go version with its v", async () => {
+    const fetchFn = fake({});
+
+    await addReleaseFacts(
+      [
+        dep({
+          name: "fastapi[standard]",
+          ecosystem: "uv",
+          version: "0.165.0",
+          previous: undefined,
+        }),
+        dep({
+          name: "@aws-sdk/client-s3",
+          ecosystem: "npm_and_yarn",
+          version: "3.1.0",
+          previous: undefined,
+        }),
+        dep({
+          name: "github.com/google/uuid",
+          ecosystem: "go_modules",
+          version: "1.6.0",
+          previous: "1.5.0",
+        }),
+      ],
+      { fetchFn, publicGoModules: async (paths) => new Set(paths) }
+    );
+
+    const urls = fetchFn.mock.calls.map(([url]) => url);
+    expect(urls).toContain(`${DEPS_DEV}/pypi/packages/fastapi/versions/0.165.0`);
+    expect(urls).toContain(`${DEPS_DEV}/npm/packages/%40aws-sdk%2Fclient-s3/versions/3.1.0`);
+    expect(urls).toContain(`${DEPS_DEV}/go/packages/github.com%2Fgoogle%2Fuuid/versions/v1.6.0`);
+    expect(urls.filter((url) => url.includes("/go/"))).toHaveLength(1);
+  });
+
+  it("reads the npm user that published each version from the registry", async () => {
+    const manifest = (version: string, user: string) => ({
+      name: "left-pad",
+      version,
+      _npmUser: { name: user },
+      dist: { tarball: `https://registry.npmjs.org/left-pad/-/left-pad-${version}.tgz` },
+    });
+    const fetchFn = fake({
+      [`${DEPS_DEV}/npm/packages/left-pad/versions/1.3.1`]: { publishedAt: "2026-12-01T00:00:00Z" },
+      [`${DEPS_DEV}/npm/packages/left-pad/versions/1.3.0`]: { publishedAt: "2026-01-01T00:00:00Z" },
+      "https://registry.npmjs.org/left-pad/1.3.1": manifest("1.3.1", "mallory"),
+      "https://registry.npmjs.org/left-pad/1.3.0": manifest("1.3.0", "alice"),
+    });
+
+    const [result] = await addReleaseFacts(
+      [dep({ name: "left-pad", ecosystem: "npm_and_yarn", version: "1.3.1", previous: "1.3.0" })],
+      { fetchFn }
+    );
+
+    expect(result.released?.publisher).toBe("mallory");
+    expect(result.previousRelease?.publisher).toBe("alice");
+  });
+
+  it("never sends a Go module that isn't known to be public", async () => {
+    const fetchFn = fake({});
+
+    const [result] = await addReleaseFacts(
+      [dep({ name: "github.com/corp/secret", ecosystem: "go_modules" })],
+      { fetchFn, publicGoModules: async () => new Set<string>() }
+    );
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(result.released).toBeUndefined();
+  });
+
+  it("leaves the facts of a version unset when deps.dev doesn't know it or fails", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.5.0`]: new Error("timeout"),
+    });
+
+    const [result] = await addReleaseFacts([dep()], { fetchFn });
+
+    expect(result.released).toBeUndefined();
+    expect(result.previousRelease).toBeUndefined();
+  });
+
+  it("leaves the publish time unset when deps.dev gives none it can read", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.6.0`]: { publishedAt: "soon" },
+    });
+
+    const [result] = await addReleaseFacts([dep({ previous: undefined })], { fetchFn });
+
+    expect(result.released).toEqual({ provenance: false });
+  });
+
+  it("doesn't ask about another ecosystem or a bump without a new version", async () => {
+    const fetchFn = fake({});
+
+    await addReleaseFacts(
+      [
+        dep({ ecosystem: "github_actions" }),
+        dep({ ecosystem: "constructor" }),
+        dep({ version: undefined }),
+      ],
+      { fetchFn }
+    );
+
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("looks up the first 50 bumps only", async () => {
+    const deps = Array.from({ length: 51 }, (_, i) => dep({ name: `p${i}`, previous: undefined }));
+    const fetchFn = fake({});
+
+    await addReleaseFacts(deps, { fetchFn });
+
+    expect(fetchFn).toHaveBeenCalledTimes(50);
+    expect(fetchFn.mock.calls.some(([url]) => url.includes("/p50/"))).toBe(false);
+  });
+
+  it("stops asking a host after 3 failed requests in a row", async () => {
+    const fetchFn = jest.fn().mockRejectedValue(new Error("timeout"));
+    const deps = Array.from({ length: 5 }, (_, i) => dep({ name: `p${i}`, previous: undefined }));
+
+    await addReleaseFacts(deps.slice(0, 3), { fetchFn });
+    await addReleaseFacts(deps.slice(3), { fetchFn });
+
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves every bump without facts when the Go lookup fails", async () => {
+    const fetchFn = fake({});
+
+    const result = await addReleaseFacts(
+      [
+        dep({ previous: undefined }),
+        dep({ name: "github.com/google/uuid", ecosystem: "go_modules" }),
+      ],
+      { fetchFn, publicGoModules: jest.fn().mockRejectedValue(new Error("rate limited")) }
+    );
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(result.map((d) => d.released)).toEqual([undefined, undefined]);
+  });
+
+  it("leaves the input dependencies as they are", async () => {
+    const input = [dep({ previous: undefined })];
+    const fetchFn = fake({
+      [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.6.0`]: {
+        publishedAt: "2026-11-22T20:19:34Z",
+      },
+    });
+
+    await addReleaseFacts(input, { fetchFn });
+
+    expect(input[0].released).toBeUndefined();
+  });
+});

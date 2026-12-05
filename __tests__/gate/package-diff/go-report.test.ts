@@ -425,6 +425,20 @@ describe("describeGoDiffs", () => {
     }
   );
 
+  it("reports a module whose go.sum files disagree on a hash as not checked without a download", async () => {
+    const [before, after] = quietUpgrade("example.com/m");
+    const fetchFn = fakeProxy([before, after]);
+
+    const report = await describeGoDiffs([{ ...bump(before, after), hashConflict: true }], {
+      fetchFn,
+    });
+
+    expect(report).toContain(
+      "### `example.com/m` v1.0.0 → v1.1.0\n\nNot checked: `The go.sum files list different hashes for a version of this module.`"
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("reports a module it could not check and goes on with the next", async () => {
     const before = release("good.io/m", "v1.0.0", { "a.go": PLAIN });
     const after = release("good.io/m", "v1.1.0", { "a.go": importing("net") });

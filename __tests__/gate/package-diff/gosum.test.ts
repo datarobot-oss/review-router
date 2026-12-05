@@ -333,6 +333,52 @@ describe("mergeModuleChanges", () => {
     });
   });
 
+  it.each([
+    [
+      "the new version",
+      [
+        [change({ path: "a.io/m", version: "v1.1.0", hash: "h1:X=" })],
+        [change({ path: "a.io/m", version: "v1.1.0", hash: "h1:Y=" })],
+      ],
+    ],
+    [
+      "the previous version",
+      [
+        [change({ path: "a.io/m", previous: "v1.0.0", previousHash: "h1:X=", version: "v1.1.0" })],
+        [change({ path: "a.io/m", previous: "v1.0.0", previousHash: "h1:Y=", version: "v1.1.0" })],
+      ],
+    ],
+  ])("marks a hash conflict when two go.sum files disagree on %s", (_label, lists) => {
+    expect(mergeModuleChanges(lists).map((merged) => merged.hashConflict)).toEqual([true]);
+  });
+
+  it("marks both changes when one's new version is the other's previous with another hash", () => {
+    const merged = mergeModuleChanges([
+      [change({ path: "a.io/m", version: "v1.1.0", hash: "h1:X=" })],
+      [change({ path: "a.io/m", previous: "v1.1.0", previousHash: "h1:Y=", version: "v1.2.0" })],
+    ]);
+
+    expect(merged.map((merge) => [merge.version, merge.hashConflict])).toEqual([
+      ["v1.1.0", true],
+      ["v1.2.0", true],
+    ]);
+  });
+
+  it("leaves a module unmarked when another module has a hash conflict", () => {
+    const merged = mergeModuleChanges([
+      [
+        change({ path: "a.io/m", version: "v1.1.0" }),
+        change({ path: "b.io/n", version: "v1.0.0" }),
+      ],
+      [change({ path: "b.io/n", version: "v1.0.0", hash: "h1:OTHER=" })],
+    ]);
+
+    expect(merged.map((merge) => [merge.path, merge.hashConflict])).toEqual([
+      ["a.io/m", undefined],
+      ["b.io/n", true],
+    ]);
+  });
+
   it("keeps a module at the position where it first appears", () => {
     const merged = mergeModuleChanges([
       [

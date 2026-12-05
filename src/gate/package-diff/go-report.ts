@@ -13,6 +13,7 @@ export const MAX_MODULES = 50;
 const MAX_NAMES = 10;
 const MAX_FILES = 3;
 const HASH_MISMATCH = "The zip on proxy.golang.org doesn't match its go.sum hash.";
+const HASH_CONFLICT = "The go.sum files list different hashes for a version of this module.";
 
 /** A version as it can stand in a line of markdown: as it is when valid, else a code span. */
 function versionText(version: string): string {
@@ -119,7 +120,7 @@ async function describeChange(
  * version, from the module zips on proxy.golang.org. Checks each zip against its `go.sum` hash.
  * Takes the first MAX_MODULES changes in input order and counts the rest as not checked. Of those,
  * checks the ones whose `public` is true, and lists the others as possibly private without
- * requesting them. Once the time limit shared with the Python and npm diffs has passed, the module
+ * requesting them. A change with `hashConflict` gets that as its reason, without a download. Once the time limit shared with the Python and npm diffs has passed, the module
  * in progress and each later public module get the time limit as their reason. Returns markdown for
  * the check details, or undefined when the list is empty. Never throws: a module that can't be
  * checked gets its reason instead.
@@ -144,6 +145,7 @@ export async function describeGoDiffs(
         : `${versionText(change.previous)} → ${versionText(change.version)}`);
     let body: string[];
     try {
+      if (change.hashConflict) throw new Error(HASH_CONFLICT);
       checkTime();
       const diff = await describeChange(change, options.fetchFn, checkTime);
       if (!hasGoFacts(diff)) {

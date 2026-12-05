@@ -10,6 +10,11 @@ export interface GoModuleChange {
   previous?: string;
   /** The base hash of `previous`. */
   previousHash?: string;
+  /**
+   * True when the changes that `mergeModuleChanges` joins list two hashes for `version` or
+   * `previous`. Set by `mergeModuleChanges`.
+   */
+  hashConflict?: boolean;
   /** True when the module may be fetched from proxy.golang.org. Set by `markPublicModules`. */
   public?: boolean;
 }
@@ -147,11 +152,25 @@ export function changedModules(base: string | undefined, head: string): GoModule
 /**
  * Joins lists of changes into one, with one change for each module path and version, at the place
  * where the pair first appears. Of changes that share a pair, keeps the one with a previous
- * version, and among those the one with the highest previous version.
+ * version, and among those the one with the highest previous version. Sets `hashConflict` on each
+ * kept change whose `version` or `previous` has two hashes across all the changes.
  */
 export function mergeModuleChanges(lists: GoModuleChange[][]): GoModuleChange[] {
+  const changes = lists.flat();
+  const hashes = new Map<string, Set<string>>();
+  const addHash = (path: string, version: string, hash: string) => {
+    const key = JSON.stringify([path, version]);
+    hashes.set(key, (hashes.get(key) ?? new Set()).add(hash));
+  };
+  const conflicts = (path: string, version: string | undefined) =>
+    version !== undefined && (hashes.get(JSON.stringify([path, version]))?.size ?? 0) > 1;
+
   const merged = new Map<string, GoModuleChange>();
-  for (const change of lists.flat()) {
+  for (const change of changes) {
+    addHash(change.path, change.version, change.hash);
+    if (change.previous !== undefined && change.previousHash !== undefined) {
+      addHash(change.path, change.previous, change.previousHash);
+    }
     const key = JSON.stringify([change.path, change.version]);
     const kept = merged.get(key);
     const higher =
@@ -159,5 +178,9 @@ export function mergeModuleChanges(lists: GoModuleChange[][]): GoModuleChange[] 
       (kept?.previous === undefined || compareVersions(change.previous, kept.previous) > 0);
     if (!kept || higher) merged.set(key, change);
   }
-  return [...merged.values()];
+  return [...merged.values()].map((change) =>
+    conflicts(change.path, change.version) || conflicts(change.path, change.previous)
+      ? { ...change, hashConflict: true }
+      : change
+  );
 }

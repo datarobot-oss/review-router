@@ -84037,7 +84037,7 @@ const STARTUP_HOOK = /^([^/]+\.data\/(purelib|platlib)\/)?[^/]+\.pth$/;
 /**
  * Reads the facts of a wheel without running any of its code. Calls `beforeEachFile`, when
  * given, before it parses each Python file, so the caller can stop the read by throwing. Throws
- * a WheelError, or what `beforeEachFile` throws.
+ * a ZipError, or what `beforeEachFile` throws.
  */
 function snapshotWheel(archive, beforeEachFile) {
     const wheel = (0, wheel_1.readWheel)(archive);
@@ -84136,6 +84136,35 @@ function diffSnapshots(before, after) {
 
 /***/ }),
 
+/***/ 654:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.readCapped = readCapped;
+/**
+ * Reads a body into one buffer. Cancels the stream and throws `tooLarge()` as soon as the body
+ * passes `maxBytes`, so an oversized body is never held whole.
+ */
+async function readCapped(body, maxBytes, tooLarge) {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        total += chunk.value.length;
+        if (total > maxBytes) {
+            await reader.cancel();
+            throw tooLarge();
+        }
+        chunks.push(chunk.value);
+    }
+    return Buffer.concat(chunks);
+}
+
+
+/***/ }),
+
 /***/ 8730:
 /***/ ((__unused_webpack_module, exports) => {
 
@@ -84145,19 +84174,25 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.resetPackageDiffClock = resetPackageDiffClock;
 exports.startClock = startClock;
 exports.count = count;
+exports.byteSize = byteSize;
 exports.plural = plural;
 exports.plain = plain;
 exports.code = code;
+exports.notChecked = notChecked;
 exports.listed = listed;
-exports.sentence = sentence;
 // Far more than a real package needs. With the downloads in flight and one file's parse on top,
 // a run still ends well inside the 10-minute job timeout of the setup guide.
 const TIME_LIMIT_MS = 300_000;
 const TIME_LIMIT_REASON = "the time limit for package diffs in this run ran out";
-// Names and paths come from package authors. Keeping them on one line inside a code span stops
-// them from adding lines to the report, such as a forged "No new ... use".
-// eslint-disable-next-line no-control-regex -- matching control characters is the purpose.
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
+const KIB = 1024;
+const MIB = 1024 * KIB;
+const MAX_TEXT_CODE_POINTS = 300;
+// Names, paths and error reasons come from package authors. Keeping them on one line inside a code
+// span stops them from adding lines or markup to the report, such as a forged "No new ... use". The
+// pattern matches the Unicode categories Cc, Cf, Zl and Zp: controls, format characters such as
+// bidirectional controls, zero-width characters and the byte order mark, and the line and
+// paragraph separators.
+const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 // One deadline for all calls in the process, so the package diffs of a sweep share one time
 // budget.
 let runDeadline;
@@ -84181,26 +84216,1423 @@ function startClock(now) {
 function count(value) {
     return value.toLocaleString("en-US");
 }
+/** A size in bytes as KiB, at least 1, or as MiB with one decimal from 1 MiB on. */
+function byteSize(bytes) {
+    return bytes < MIB
+        ? `${count(Math.max(1, Math.round(bytes / KIB)))} KiB`
+        : `${(bytes / MIB).toFixed(1)} MiB`;
+}
 /** A number with the singular or plural noun that fits it. */
 function plural(value, one, many) {
     return `${count(value)} ${value === 1 ? one : many}`;
 }
-/** Text from a package, safe for a line of markdown: no control characters or backticks. */
+/**
+ * Text from a package for a code span on one line: control and format characters and line and
+ * paragraph separators become spaces, backticks become quotes, and text over 300 code points is cut
+ * to 300 and ends with an ellipsis. Leaves other markdown as it is, so the caller puts the result
+ * in a code span.
+ */
 function plain(text) {
-    return text.replace(CONTROL_CHARACTERS, " ").replace(/`/g, "'");
+    const oneLine = text.replace(INVISIBLE_CHARACTERS, " ").replace(/`/g, "'");
+    if (oneLine.length <= MAX_TEXT_CODE_POINTS)
+        return oneLine;
+    let end = 0;
+    let points = 0;
+    for (const point of oneLine) {
+        if (points === MAX_TEXT_CODE_POINTS)
+            return `${oneLine.slice(0, end)}…`;
+        end += point.length;
+        points++;
+    }
+    return oneLine;
 }
 /** Text from a package as a code span on one line. */
 function code(text) {
     return `\`${plain(text)}\``;
+}
+/**
+ * The line for a package that the diff couldn't check: the message of `error` as a code span, or
+ * only "Not checked." when the message is blank.
+ */
+function notChecked(error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return reason.trim() === "" ? "Not checked." : `Not checked: ${code(reason)}`;
 }
 /** The first `limit` items as code spans, then a count of the rest. */
 function listed(items, limit) {
     const shown = items.slice(0, limit).map(code).join(", ");
     return items.length > limit ? `${shown} and ${count(items.length - limit)} more` : shown;
 }
-/** The text with a full stop, unless it ends with sentence punctuation. */
-function sentence(text) {
-    return /[.!?]$/.test(text) ? text : `${text}.`;
+
+
+/***/ }),
+
+/***/ 5714:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.diffModules = diffModules;
+exports.hasGoFacts = hasGoFacts;
+const golang_1 = __nccwpck_require__(5816);
+// A Go file over this size gets only its imports read, never a full scan.
+const MAX_READ_BYTES = 10 * 1024 * 1024;
+// The extensions of the files that go/build compiles or links, and of prebuilt libraries.
+// Extensions are case-sensitive, as in go/build.
+const NATIVE_EXTENSIONS = new Set([
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".m",
+    ".h",
+    ".hh",
+    ".hpp",
+    ".hxx",
+    ".f",
+    ".F",
+    ".for",
+    ".f90",
+    ".s",
+    ".S",
+    ".sx",
+    ".swig",
+    ".swigcxx",
+    ".syso",
+    ".so",
+    ".a",
+    ".dylib",
+    ".dll",
+]);
+const NO_DIRECTORIES = new Set();
+function isDirectory(path) {
+    return path === "" || path.endsWith("/");
+}
+/** The directory of a path without a trailing slash, or an empty string at the module root. */
+function directoryOf(path) {
+    return path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+}
+/**
+ * True for a file that a build can use: not named with a leading `_` or `.`, and not in a
+ * `testdata` directory unless `testdataDirectories` holds its directory.
+ */
+function isBuildFile(path, testdataDirectories) {
+    const elements = path.split("/");
+    const name = elements[elements.length - 1];
+    const inTestdata = elements.slice(0, -1).includes("testdata");
+    return (!isDirectory(path) &&
+        !name.startsWith("_") &&
+        !name.startsWith(".") &&
+        (!inTestdata || testdataDirectories.has(directoryOf(path))));
+}
+function isGoSource(path, testdataDirectories) {
+    return (isBuildFile(path, testdataDirectories) && path.endsWith(".go") && !path.endsWith("_test.go"));
+}
+function isNative(path, testdataDirectories) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const dot = name.lastIndexOf(".");
+    return (isBuildFile(path, testdataDirectories) && dot >= 0 && NATIVE_EXTENSIONS.has(name.slice(dot)));
+}
+/**
+ * The `testdata` directories of a module that its build files import, directly or through one
+ * another, as paths relative to the module. An import matches a directory when the import path
+ * ends with `/` and the directory.
+ */
+function importedTestdata(zip) {
+    // Go builds an imported `testdata` package, though `./...` skips it. Matching by the ending
+    // needs no module path, and a false match only reads more files.
+    const readImports = (path) => {
+        try {
+            return (0, golang_1.scanGoImports)(zip.text(path));
+        }
+        catch {
+            return new Set();
+        }
+    };
+    const built = [];
+    const pending = new Map();
+    for (const path of zip.files.keys()) {
+        const directory = directoryOf(path);
+        if (isGoSource(path, NO_DIRECTORIES))
+            built.push(path);
+        else if (isGoSource(path, new Set([directory]))) {
+            const paths = pending.get(directory) ?? [];
+            paths.push(path);
+            pending.set(directory, paths);
+        }
+    }
+    const included = new Set();
+    if (pending.size === 0)
+        return included;
+    const tree = suffixTree(pending.keys());
+    const imports = union(built.map(readImports));
+    // A Set visits the entries that the loop adds, so an imported package adds its own imports.
+    for (const imported of imports) {
+        for (const directory of directoriesEnding(tree, imported)) {
+            const paths = pending.get(directory);
+            if (!paths)
+                continue;
+            pending.delete(directory);
+            included.add(directory);
+            for (const path of paths)
+                for (const found of readImports(path))
+                    imports.add(found);
+        }
+    }
+    return included;
+}
+function suffixTree(directories) {
+    const root = { before: new Map() };
+    for (const directory of directories) {
+        let node = root;
+        for (const element of directory.split("/").reverse()) {
+            let next = node.before.get(element);
+            if (!next) {
+                next = { before: new Map() };
+                node.before.set(element, next);
+            }
+            node = next;
+        }
+        node.directory = directory;
+    }
+    return root;
+}
+/** The directories of `tree` that `path` ends with after a `/`, in time linear in `path`. */
+function directoriesEnding(tree, path) {
+    const elements = path.split("/");
+    const found = [];
+    let node = tree;
+    for (let index = elements.length - 1; index >= 1 && node; index--) {
+        node = node.before.get(elements[index]);
+        if (node?.directory !== undefined)
+            found.push(node.directory);
+    }
+    return found;
+}
+function goSources(zip, testdataDirectories) {
+    return new Map([...(zip?.files ?? [])].filter(([path]) => isGoSource(path, testdataDirectories)));
+}
+function isTooLarge(file) {
+    return file !== undefined && file.size > MAX_READ_BYTES;
+}
+function union(sets) {
+    const all = new Set();
+    for (const set of sets)
+        for (const item of set)
+            all.add(item);
+    return all;
+}
+/**
+ * Reads one file and passes its text to `scan`. A file that cannot be read or scanned goes into
+ * `unread`, and the function returns undefined for it.
+ */
+function read(zip, path, unread, scan) {
+    try {
+        return scan(zip.text(path));
+    }
+    catch {
+        unread.add(path);
+        return undefined;
+    }
+}
+/**
+ * Compares two versions of a Go module, or lists what a new module holds when `before` is
+ * undefined. Reads the `.go` files that don't end in `_test.go`, are outside `testdata` and have no
+ * leading `_` or `.` in the file name, whatever their build constraints, without running any of
+ * their code. A `testdata` directory counts as a build directory in a version when a build file of
+ * that version imports it.
+ * Scans in full the files of `after` that are new or differ from `before`, and their old
+ * versions. Reads only the imports of unchanged files, of files that `after` removes, and of
+ * changed files over MAX_READ_BYTES, which it names in `notRead` since it checks none of their
+ * other facts. Also names in `notRead` any file that fails to read or scan. Calls `beforeEachFile`,
+ * when given, before each full scan, so the caller can stop the diff by throwing. Throws what
+ * `beforeEachFile` throws.
+ */
+function diffModules(before, after, beforeEachFile) {
+    const oldTestdata = before ? importedTestdata(before) : NO_DIRECTORIES;
+    const newTestdata = importedTestdata(after);
+    const builtBefore = (path) => before !== undefined && before.files.has(path) && isNative(path, oldTestdata);
+    const oldFiles = goSources(before, oldTestdata);
+    const newFiles = goSources(after, newTestdata);
+    const changed = [...newFiles]
+        .filter(([path, file]) => oldFiles.get(path)?.sha256 !== file.sha256)
+        .map(([path]) => path);
+    const changedSet = new Set(changed);
+    const largeOld = new Set(changed.filter((path) => isTooLarge(oldFiles.get(path))));
+    const largeNew = new Set(changed.filter((path) => isTooLarge(newFiles.get(path))));
+    const unreadOld = new Set();
+    const unreadNew = new Set();
+    const scanInFull = (zip, path, unread) => {
+        beforeEachFile?.();
+        return read(zip, path, unread, golang_1.scanGoFile);
+    };
+    const newScans = new Map();
+    const changedImports = new Map();
+    for (const path of changed) {
+        if (largeNew.has(path)) {
+            const imports = read(after, path, unreadNew, golang_1.scanGoImports);
+            if (imports)
+                changedImports.set(path, imports);
+        }
+        else {
+            const scan = scanInFull(after, path, unreadNew);
+            if (scan) {
+                newScans.set(path, scan);
+                changedImports.set(path, scan.imports);
+            }
+        }
+    }
+    const oldScans = new Map();
+    const oldImportsOnly = new Map();
+    if (before) {
+        for (const path of oldFiles.keys()) {
+            if (changedSet.has(path) && !largeOld.has(path)) {
+                const scan = scanInFull(before, path, unreadOld);
+                if (scan)
+                    oldScans.set(path, scan);
+            }
+            else if (changedSet.has(path) || !newFiles.has(path)) {
+                const imports = read(before, path, unreadOld, golang_1.scanGoImports);
+                if (imports)
+                    oldImportsOnly.set(path, imports);
+            }
+        }
+    }
+    const unchangedImports = new Map();
+    for (const path of newFiles.keys()) {
+        if (changedSet.has(path))
+            continue;
+        const imports = read(after, path, unreadNew, golang_1.scanGoImports);
+        if (imports)
+            unchangedImports.set(path, imports);
+        else
+            unreadOld.add(path);
+    }
+    const oldImports = union([
+        ...[...oldScans.values()].map((scan) => scan.imports),
+        ...unchangedImports.values(),
+        ...oldImportsOnly.values(),
+    ]);
+    const newToPackage = unreadOld.size === 0;
+    const uses = new Map();
+    for (const [path, imports] of changedImports) {
+        for (const imported of imports) {
+            const capability = (0, golang_1.goCapability)(imported);
+            if (!capability || oldImports.has(imported))
+                continue;
+            const use = uses.get(imported) ?? {
+                use: imported,
+                capability,
+                files: [],
+                newToPackage,
+            };
+            use.files.push(path);
+            uses.set(imported, use);
+        }
+    }
+    const newUses = [...uses.values()]
+        .map((use) => ({ ...use, files: use.files.sort() }))
+        .sort((a, b) => a.use.localeCompare(b.use));
+    const runsCommands = new Set();
+    const noteImports = (path, imports) => {
+        if ([...imports].some((imported) => golang_1.RUNS_COMMANDS.has(imported))) {
+            runsCommands.add(directoryOf(path));
+        }
+    };
+    for (const [path, imports] of changedImports)
+        noteImports(path, imports);
+    for (const [path, imports] of unchangedImports)
+        noteImports(path, imports);
+    const gained = (fact) => [...newScans]
+        .filter(([path, scan]) => {
+        const old = oldScans.get(path);
+        return fact(scan) && !(old && fact(old));
+    })
+        .map(([path]) => path)
+        .sort();
+    const inCommandPackage = (path) => runsCommands.has(directoryOf(path));
+    const oldHosts = union(changed.map((path) => oldScans.get(path)?.hosts ?? new Set()));
+    return {
+        isNew: before === undefined,
+        newUses,
+        newInits: gained((scan) => scan.init).filter(inCommandPackage),
+        newVarCalls: gained((scan) => scan.varCalls).filter(inCommandPackage),
+        newLinkname: gained((scan) => scan.linkname),
+        newNative: [...after.files.keys()]
+            .filter((path) => isNative(path, newTestdata) && !builtBefore(path))
+            .sort(),
+        newHosts: [...union([...newScans.values()].map((scan) => scan.hosts))]
+            .filter((host) => !oldHosts.has(host))
+            .sort(),
+        newBlobs: gained((scan) => scan.blob),
+        goFiles: [oldFiles.size, newFiles.size],
+        changedFiles: changed.length,
+        zipSize: [before?.size ?? 0, after.size],
+        notRead: [...union([largeOld, largeNew, unreadOld, unreadNew])].sort(),
+    };
+}
+/**
+ * True when the diff holds anything a reader should look at, beyond counts and sizes. A new
+ * module always does.
+ */
+function hasGoFacts(diff) {
+    return (diff.isNew ||
+        diff.newUses.length > 0 ||
+        diff.newInits.length > 0 ||
+        diff.newVarCalls.length > 0 ||
+        diff.newLinkname.length > 0 ||
+        diff.newNative.length > 0 ||
+        diff.newHosts.length > 0 ||
+        diff.newBlobs.length > 0 ||
+        diff.notRead.length > 0);
+}
+
+
+/***/ }),
+
+/***/ 1501:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.isModulePath = isModulePath;
+exports.isModuleVersion = isModuleVersion;
+exports.escapeModulePath = escapeModulePath;
+exports.fetchModuleZip = fetchModuleZip;
+const download_1 = __nccwpck_require__(654);
+const PROXY_URL = "https://proxy.golang.org";
+const STORAGE_HOST = "storage.googleapis.com";
+const MAX_ZIP_MIB = 100;
+const MAX_ZIP_BYTES = MAX_ZIP_MIB * 1024 * 1024;
+const TIMEOUT_MS = 60_000;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+// The URL-safe characters of one path element of a Go module.
+const PATH_ELEMENT = /^[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/;
+// The first element is a lower case domain name with at least one dot.
+const PATH_DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+// A semver version with the `v` prefix that Go requires. Pseudo-versions and `+incompatible` match.
+const VERSION = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+/**
+ * True when the path is safe to put in a proxy URL: a lower case domain with a dot as the first
+ * element, then URL-safe elements, none ending in a dot. Not the same check as Go's own.
+ */
+function isModulePath(path) {
+    const elements = path.split("/");
+    return (PATH_DOMAIN.test(elements[0]) &&
+        elements.every((element) => PATH_ELEMENT.test(element) && !element.endsWith(".")));
+}
+/** True when the text is a semver version with a `v` prefix, as Go versions are. */
+function isModuleVersion(version) {
+    return VERSION.test(version);
+}
+/** Escapes a path or version as the proxy does: each capital becomes `!` and its lower case. */
+function escapeModulePath(text) {
+    return text.replace(/[A-Z]/g, (letter) => `!${letter.toLowerCase()}`);
+}
+function request(fetchFn, url) {
+    return fetchFn(url, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "manual" });
+}
+/**
+ * The redirect target as a URL string when it is an HTTPS URL on STORAGE_HOST without user info,
+ * else undefined.
+ */
+function storageLocation(location) {
+    if (!location)
+        return undefined;
+    try {
+        const url = new URL(location);
+        // A URL with user info makes fetch throw, with the whole URL in the message.
+        const accepted = url.protocol === "https:" &&
+            url.host === STORAGE_HOST &&
+            url.username === "" &&
+            url.password === "";
+        return accepted ? url.href : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Downloads the zip of one version of a module from proxy.golang.org. Throws, before any request,
+ * when `isModulePath` rejects the path or `isModuleVersion` rejects the version. Sends every
+ * request with `redirect: "manual"` and gives it TIMEOUT_MS. Follows one redirect (status 301,
+ * 302, 303, 307 or 308), only when `Location` is an absolute HTTPS URL on storage.googleapis.com
+ * without user info. Throws for any other redirect and for a second redirect. Also throws when a
+ * response has a status other than 2xx or a redirect, or when the zip is over MAX_ZIP_BYTES, which
+ * it checks in `content-length` of the response that carries the body before it reads the body
+ * and again on the body. It reads a streamed body chunk by chunk and stops at the limit. Errors
+ * from `fetchFn` pass through. The messages built here never include the redirect URL.
+ */
+async function fetchModuleZip(path, version, fetchFn = fetch) {
+    if (!isModulePath(path))
+        throw new Error("The module path is not valid on the Go module proxy.");
+    if (!isModuleVersion(version))
+        throw new Error("The version is not a valid Go module version.");
+    const label = `${path} ${version}`;
+    let response = await request(fetchFn, `${PROXY_URL}/${escapeModulePath(path)}/@v/${escapeModulePath(version)}.zip`);
+    if (REDIRECT_STATUSES.has(response.status)) {
+        const target = storageLocation(response.headers?.get("location"));
+        if (!target) {
+            throw new Error(`The Go module proxy redirected ${label} to somewhere other than ${STORAGE_HOST}.`);
+        }
+        response = await request(fetchFn, target);
+        if (REDIRECT_STATUSES.has(response.status)) {
+            throw new Error(`The download of ${label} was redirected a second time.`);
+        }
+        if (!response.ok) {
+            throw new Error(`Downloading the zip of ${label} failed (HTTP ${response.status}).`);
+        }
+    }
+    else if (!response.ok) {
+        throw new Error(`The Go module proxy has no version ${label} (HTTP ${response.status}).`);
+    }
+    const tooLarge = () => new Error(`The zip of ${label} is larger than ${MAX_ZIP_MIB} MiB.`);
+    if (Number(response.headers?.get("content-length")) > MAX_ZIP_BYTES)
+        throw tooLarge();
+    const bytes = response.body
+        ? await (0, download_1.readCapped)(response.body, MAX_ZIP_BYTES, tooLarge)
+        : Buffer.from(await response.arrayBuffer());
+    if (bytes.length > MAX_ZIP_BYTES)
+        throw tooLarge();
+    return bytes;
+}
+
+
+/***/ }),
+
+/***/ 1668:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MAX_MODULES = void 0;
+exports.describeGoDiffs = describeGoDiffs;
+const format_1 = __nccwpck_require__(8730);
+const go_diff_1 = __nccwpck_require__(5714);
+const go_proxy_1 = __nccwpck_require__(1501);
+const go_zip_1 = __nccwpck_require__(4730);
+/**
+ * The most module changes per call that `markPublicModules` looks up and `describeGoDiffs` takes.
+ */
+exports.MAX_MODULES = 50;
+const MAX_NAMES = 10;
+const MAX_FILES = 3;
+const HASH_MISMATCH = "The zip on proxy.golang.org doesn't match its go.sum hash.";
+const HASH_CONFLICT = "The go.sum files list different hashes for a version of this module.";
+/** A version as it can stand in a line of markdown: as it is when valid, else a code span. */
+function versionText(version) {
+    return (0, go_proxy_1.isModuleVersion)(version) ? version : (0, format_1.code)(version);
+}
+function inFiles(files) {
+    return `in ${(0, format_1.plural)(files.length, "file", "files")}: ${(0, format_1.listed)(files, MAX_FILES)}`;
+}
+function countsLine(diff) {
+    const [filesBefore, filesAfter] = diff.goFiles;
+    const [sizeBefore, sizeAfter] = diff.zipSize;
+    if (diff.isNew)
+        return `- Go files: ${(0, format_1.count)(filesAfter)}. Zip size: ${(0, format_1.byteSize)(sizeAfter)}.`;
+    return (`- Go files: ${(0, format_1.count)(filesBefore)} before, ${(0, format_1.count)(filesAfter)} after, ` +
+        `${(0, format_1.count)(diff.changedFiles)} changed. ` +
+        `Zip size: ${(0, format_1.byteSize)(sizeBefore)} before, ${(0, format_1.byteSize)(sizeAfter)} after.`);
+}
+function renderDiff(diff) {
+    // A new module has no previous version, so none of its facts is "new".
+    const { isNew } = diff;
+    const lines = [];
+    for (const use of diff.newUses) {
+        const label = isNew ? "Uses" : "New";
+        const newToModule = use.newToPackage && !isNew ? ", new to the module," : "";
+        lines.push(`- ${label} ${(0, format_1.code)(use.use)} (${use.capability})${newToModule} ${inFiles(use.files)}.`);
+    }
+    if (diff.newInits.length > 0) {
+        const label = isNew ? "`init()`" : "New `init()`";
+        lines.push(`- ${label}, which runs on import, in a package that can run commands, ` +
+            `${inFiles(diff.newInits)}.`);
+    }
+    if (diff.newVarCalls.length > 0) {
+        const label = isNew
+            ? "Package-level `var` set by a call"
+            : "New package-level `var` set by a call";
+        lines.push(`- ${label}, which runs on import, in a package that can run commands, ` +
+            `${inFiles(diff.newVarCalls)}.`);
+    }
+    if (diff.newLinkname.length > 0) {
+        const label = isNew ? "`//go:linkname`" : "New `//go:linkname`";
+        lines.push(`- ${label} ${inFiles(diff.newLinkname)}.`);
+    }
+    if (diff.newNative.length > 0) {
+        const label = isNew ? "Native code" : "New native code";
+        lines.push(`- ${label}: ${(0, format_1.listed)(diff.newNative, MAX_FILES)}.`);
+    }
+    if (diff.newHosts.length > 0) {
+        const label = isNew ? "Network hosts" : "New network hosts";
+        lines.push(`- ${label} in the code: ${(0, format_1.listed)(diff.newHosts, MAX_NAMES)}.`);
+    }
+    if (diff.newBlobs.length > 0) {
+        const strings = diff.newBlobs.length === 1 ? "string" : "strings";
+        const label = isNew ? `Long base64 ${strings}` : `New long base64 ${strings}`;
+        lines.push(`- ${label} ${inFiles(diff.newBlobs)}.`);
+    }
+    lines.push(countsLine(diff));
+    const { notRead } = diff;
+    if (notRead.length > 0) {
+        const [verb, whose] = notRead.length === 1 ? ["was", "its"] : ["were", "their"];
+        lines.push(`- ${(0, format_1.plural)(notRead.length, "file", "files")} ${verb} not read in full, so ${whose} ` +
+            `facts were not checked: ${(0, format_1.listed)(notRead, MAX_FILES)}.`);
+    }
+    return lines;
+}
+async function download(path, version, hash, fetchFn) {
+    const zip = (0, go_zip_1.openModuleZip)(await (0, go_proxy_1.fetchModuleZip)(path, version, fetchFn), path, version);
+    if (zip.h1 !== hash)
+        throw new Error(HASH_MISMATCH);
+    return zip;
+}
+async function describeChange(change, fetchFn, checkTime) {
+    const { path, version, previous } = change;
+    const [before, after] = await Promise.all([
+        previous === undefined ? undefined : download(path, previous, change.previousHash, fetchFn),
+        download(path, version, change.hash, fetchFn),
+    ]);
+    return (0, go_diff_1.diffModules)(before, after, checkTime);
+}
+/**
+ * Describes what changed inside each Go module that a `go.sum` file adds or moves to another
+ * version, from the module zips on proxy.golang.org. Checks each zip against its `go.sum` hash.
+ * Takes the first MAX_MODULES changes in input order and counts the rest as not checked. Of those,
+ * checks the ones whose `public` is true, and lists the others as possibly private without
+ * requesting them. A change with `hashConflict` gets that as its reason, without a download. Once the time limit shared with the Python and npm diffs has passed, the module
+ * in progress and each later public module get the time limit as their reason. Returns markdown for
+ * the check details, or undefined when the list is empty. Never throws: a module that can't be
+ * checked gets its reason instead.
+ */
+async function describeGoDiffs(changes, options = {}) {
+    if (changes.length === 0)
+        return undefined;
+    const checkTime = (0, format_1.startClock)(options.now ?? Date.now);
+    const inScope = changes.slice(0, exports.MAX_MODULES);
+    const publicChanges = inScope.filter((change) => change.public === true);
+    const possiblyPrivate = inScope.filter((change) => change.public !== true);
+    const sections = [];
+    const withoutFacts = [];
+    for (const change of publicChanges) {
+        const heading = `### ${(0, format_1.code)(change.path)} ` +
+            (change.previous === undefined
+                ? `${versionText(change.version)}, new`
+                : `${versionText(change.previous)} → ${versionText(change.version)}`);
+        let body;
+        try {
+            if (change.hashConflict)
+                throw new Error(HASH_CONFLICT);
+            checkTime();
+            const diff = await describeChange(change, options.fetchFn, checkTime);
+            if (!(0, go_diff_1.hasGoFacts)(diff)) {
+                withoutFacts.push(change.path);
+                continue;
+            }
+            body = renderDiff(diff);
+        }
+        catch (error) {
+            body = [(0, format_1.notChecked)(error)];
+        }
+        sections.push([heading, "", ...body].join("\n"));
+    }
+    const parts = [...sections];
+    if (withoutFacts.length > 0) {
+        const noun = sections.length > 0 ? ["more module", "more modules"] : ["module", "modules"];
+        parts.push(`${(0, format_1.plural)(withoutFacts.length, noun[0], noun[1])} changed with nothing to report: ` +
+            `${(0, format_1.listed)(withoutFacts, MAX_NAMES)}.`);
+    }
+    if (possiblyPrivate.length > 0) {
+        const paths = possiblyPrivate.map((change) => change.path);
+        parts.push(`Not checked, possibly private: ${(0, format_1.listed)(paths, MAX_NAMES)}.`);
+    }
+    const rest = changes.length - exports.MAX_MODULES;
+    if (rest > 0) {
+        parts.push(rest === 1
+            ? "1 more module was not checked."
+            : `${(0, format_1.count)(rest)} more modules were not checked.`);
+    }
+    return [
+        "## Go module diff",
+        "",
+        "Report only: the diff does not change the decision. The gate compares the module zips on proxy.golang.org, checked against go.sum, and runs no module code.",
+        "",
+        parts.join("\n\n"),
+    ].join("\n");
+}
+
+
+/***/ }),
+
+/***/ 353:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.resetRepositoryLookups = resetRepositoryLookups;
+exports.markPublicModules = markPublicModules;
+const go_report_1 = __nccwpck_require__(1668);
+const GITHUB_HOST = "github.com";
+// Hosts whose modules are all public, by the first element of the module path.
+const PUBLIC_HOSTS = new Set([
+    "golang.org",
+    "google.golang.org",
+    "cloud.google.com",
+    "k8s.io",
+    "sigs.k8s.io",
+    "go.opentelemetry.io",
+    "go.uber.org",
+    "go.mongodb.org",
+    "go.yaml.in",
+    "go.etcd.io",
+]);
+const GOPKG_HOST = "gopkg.in";
+// The last element of a gopkg.in path: a package name and a major version, such as `yaml.v3`.
+const GOPKG_PACKAGE = /^(.+)\.v[0-9]+(?:-unstable)?$/;
+// The characters of a GitHub owner or repository name. A module path comes from a pull request,
+// so a name that isn't one never reaches the API URL.
+const GITHUB_NAME = /^[A-Za-z0-9_.-]+$/;
+function isGithubName(name) {
+    return name !== undefined && name !== "." && name !== ".." && GITHUB_NAME.test(name);
+}
+// One lookup per repository for the whole process, so a sweep over many pull requests doesn't
+// repeat it. The key is `owner/repo` in lower case.
+const repositories = new Map();
+/** Forgets the repositories looked up so far. Only tests need it: a run is one process. */
+function resetRepositoryLookups() {
+    repositories.clear();
+}
+/**
+ * The GitHub owner and repository behind a module path, or undefined when the path names none:
+ * `github.com/<owner>/<repo>/...`, `gopkg.in/<pkg>.vN` for `go-<pkg>/<pkg>`, and
+ * `gopkg.in/<owner>/<pkg>.vN` for `<owner>/<pkg>`.
+ */
+function githubRepository(path) {
+    const [host, ...rest] = path.split("/");
+    let owner;
+    let repo;
+    if (host === GITHUB_HOST) {
+        [owner, repo] = rest;
+    }
+    else if (host === GOPKG_HOST && rest.length <= 2) {
+        const name = GOPKG_PACKAGE.exec(rest[rest.length - 1] ?? "")?.[1];
+        owner = rest.length === 2 ? rest[0] : `go-${name}`;
+        repo = name;
+    }
+    return isGithubName(owner) && isGithubName(repo) ? [owner, repo] : undefined;
+}
+async function isPublicRepository(octokit, owner, repo) {
+    try {
+        const { data } = await octokit.rest.repos.get({ owner, repo });
+        return data.private === false;
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * Returns copies of the first MAX_MODULES changes, the ones that `describeGoDiffs` takes, with
+ * `public` set, then the other changes as they are, in input order. Doesn't modify `changes` and
+ * never throws. `public` is true when the module may be fetched from proxy.golang.org: the first
+ * element of its path is a host in PUBLIC_HOSTS, or the path names a public GitHub repository
+ * through `github.com` or `gopkg.in`. Every other module is not public. A `github.com` or
+ * `gopkg.in` path that names no valid GitHub repository is not public and costs no API call. Any
+ * error from the repository lookup, such as a 404, a 403, a 500 or a network failure, makes the
+ * repository not public. Asks the GitHub API once for each repository in the whole process,
+ * compared without case, with the spelling it meets first, and keeps the answer, including a
+ * failure, for later calls.
+ */
+async function markPublicModules(octokit, changes) {
+    const marked = [];
+    for (const change of changes.slice(0, go_report_1.MAX_MODULES)) {
+        let isPublic = PUBLIC_HOSTS.has(change.path.split("/")[0]);
+        const repository = githubRepository(change.path);
+        if (repository) {
+            const [owner, repo] = repository;
+            const key = `${owner}/${repo}`.toLowerCase();
+            let known = repositories.get(key);
+            if (known === undefined) {
+                known = await isPublicRepository(octokit, owner, repo);
+                repositories.set(key, known);
+            }
+            isPublic = known;
+        }
+        marked.push({ ...change, public: isPublic });
+    }
+    return [...marked, ...changes.slice(go_report_1.MAX_MODULES)];
+}
+
+
+/***/ }),
+
+/***/ 4730:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.GO_ZIP_LIMITS = void 0;
+exports.openModuleZip = openModuleZip;
+const crypto_1 = __nccwpck_require__(6982);
+const zip_1 = __nccwpck_require__(4315);
+/** The most entries the gate reads, and Go's own limit on the total size of the files. */
+exports.GO_ZIP_LIMITS = {
+    maxEntries: 100_000,
+    maxTotalBytes: 500 * 1024 * 1024,
+};
+/** Returns the entries by path relative to the module, after checking their names and sizes. */
+function checkEntries(entries, prefix, limits) {
+    const byPath = new Map();
+    let total = 0;
+    for (const entry of entries) {
+        if (!entry.path.startsWith(prefix))
+            throw new zip_1.ZipError(`${entry.path} is outside ${prefix}.`);
+        if (entry.path.includes("\n"))
+            throw new zip_1.ZipError(`${entry.path} has a newline in its name.`);
+        const relative = entry.path.slice(prefix.length);
+        if (relative.split("/").includes(".."))
+            throw new zip_1.ZipError(`${entry.path} has a .. element.`);
+        if (byPath.has(relative))
+            throw new zip_1.ZipError(`${entry.path} appears twice.`);
+        byPath.set(relative, entry);
+        total += entry.size;
+        if (total > limits.maxTotalBytes) {
+            throw new zip_1.ZipError(`The files hold more than ${limits.maxTotalBytes} bytes in total.`);
+        }
+    }
+    return byPath;
+}
+/**
+ * Opens a Go module zip, which `<path>@<version>` names, and computes its `h1:` hash over every
+ * entry, in the way Go's `dirhash.HashZip` does. Inflates one entry at a time and keeps only its
+ * hash and size. Throws a ZipError when the archive isn't a zip, is truncated or ZIP64, has more
+ * than `limits.maxEntries` entries, or holds more than `limits.maxTotalBytes` in declared sizes,
+ * which it checks before it inflates anything. Also throws when an entry name lies outside
+ * `<path>@<version>/`, has a `..` element or a newline, or appears twice, or when an entry is
+ * encrypted, uses a method other than stored or deflate, or doesn't match its declared size.
+ */
+function openModuleZip(archive, path, version, limits = exports.GO_ZIP_LIMITS) {
+    const prefix = `${path}@${version}/`;
+    const entries = checkEntries((0, zip_1.listZipEntries)(archive, limits.maxEntries), prefix, limits);
+    const files = new Map();
+    const lines = [];
+    for (const [relative, entry] of entries) {
+        const content = (0, zip_1.readZipEntry)(archive, entry);
+        const sha256 = (0, crypto_1.createHash)("sha256").update(content).digest("hex");
+        files.set(relative, { sha256, size: content.length });
+        lines.push({ name: Buffer.from(entry.path), line: `${sha256}  ${entry.path}\n` });
+    }
+    lines.sort((a, b) => Buffer.compare(a.name, b.name));
+    const summary = (0, crypto_1.createHash)("sha256");
+    for (const { line } of lines)
+        summary.update(line);
+    return {
+        h1: `h1:${summary.digest("base64")}`,
+        files,
+        size: archive.length,
+        text(file) {
+            const entry = entries.get(file);
+            if (!entry)
+                throw new zip_1.ZipError(`${file} is not in the module zip.`);
+            return (0, zip_1.readZipEntry)(archive, entry).toString("utf8");
+        },
+    };
+}
+
+
+/***/ }),
+
+/***/ 5816:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.RUNS_COMMANDS = void 0;
+exports.goCapability = goCapability;
+exports.scanGoFile = scanGoFile;
+exports.scanGoImports = scanGoImports;
+const go_1 = __nccwpck_require__(6723);
+const hosts_1 = __nccwpck_require__(6531);
+// Added to the imports of a file that imports `os` and mentions `StartProcess`. `os.StartProcess`
+// runs a command with no other import.
+const START_PROCESS = "os.StartProcess";
+const START_PROCESS_IDENTIFIER = /\bStartProcess\b/;
+const START_PROCESS_NAME = "StartProcess";
+const DOT_IMPORT = ".";
+const BLANK_IMPORT = "_";
+const IMPORT_CAPABILITIES = new Map([
+    ["os/exec", "process"],
+    ["syscall", "process"],
+    ["golang.org/x/sys/unix", "process"],
+    ["golang.org/x/sys/windows", "process"],
+    ["golang.org/x/sys/plan9", "process"],
+    ["golang.org/x/sys/execabs", "process"],
+    [START_PROCESS, "process"],
+    ["plugin", "dynamic code"],
+    ["unsafe", "unsafe memory"],
+    ["C", "native code"],
+    ["net", "network"],
+    ["net/http", "network"],
+    ["net/rpc", "network"],
+    ["net/smtp", "network"],
+    ["crypto/tls", "network"],
+]);
+const BASE64_RUN = /[A-Za-z0-9+/=]+/g;
+const BLOB_LENGTH = 200;
+const LINKNAME_DIRECTIVE = /^\/\/go:linkname(?:\s|$)/;
+// The parser may nest or drop a declaration that follows a syntax error, so a file with an
+// error node is searched by text as well.
+const INIT_DECLARATION = /^func\s+init\s*\(/m;
+const SIMPLE_ESCAPES = new Map([
+    ["a", "\x07"],
+    ["b", "\b"],
+    ["f", "\f"],
+    ["n", "\n"],
+    ["r", "\r"],
+    ["t", "\t"],
+    ["v", "\v"],
+    ["\\", "\\"],
+    ['"', '"'],
+]);
+// One escape sequence of a Go interpreted string, a run of plain text, or a lone backslash.
+const ESCAPE_OR_TEXT = /\\(?:x([0-9a-fA-F]{2})|([0-7]{3})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([abfnrtv\\"]))|[^\\]+|\\/g;
+// The tokens of the package clause and the import declarations. `TRIVIA` is one run of white space
+// or one comment between them.
+const TRIVIA = /[ \t\r\n]+|\/\/[^\n]*|\/\*[\s\S]*?\*\//y;
+const IDENTIFIER = /[\p{L}_][\p{L}\p{Nd}_]*/uy;
+const IMPORT_NAME = /[\p{L}_][\p{L}\p{Nd}_]*|\./uy;
+const PACKAGE_KEYWORD = /package(?![\p{L}\p{Nd}_])/uy;
+const IMPORT_KEYWORD = /import(?![\p{L}\p{Nd}_])/uy;
+const SEMICOLON = /;/y;
+const OPEN_PAREN = /\(/y;
+const CLOSE_PAREN = /\)/y;
+const BYTE_ORDER_MARK = "\uFEFF";
+/**
+ * Imports that let a package run a command, load a plugin or call native code, and
+ * `os.StartProcess`, which stands for a file that imports `os` and uses `StartProcess`. A package
+ * with an `init()` function and one of these can run a command as soon as it loads.
+ */
+exports.RUNS_COMMANDS = new Set([
+    "os/exec",
+    "syscall",
+    "golang.org/x/sys/unix",
+    "golang.org/x/sys/windows",
+    "golang.org/x/sys/plan9",
+    "golang.org/x/sys/execabs",
+    "plugin",
+    "C",
+    START_PROCESS,
+]);
+/** The capability an import path stands for, or undefined for a path that is not a capability. */
+function goCapability(importPath) {
+    return IMPORT_CAPABILITIES.get(importPath);
+}
+/** True when `text` has a run of 200 or more base64 characters. */
+function hasBlob(text) {
+    // A loop, because a `{200,}` pattern overflows the regular expression stack on a run of millions.
+    for (const run of text.matchAll(BASE64_RUN)) {
+        if (run[0].length >= BLOB_LENGTH)
+            return true;
+    }
+    return false;
+}
+/** The decoded text of an interpreted string body, or undefined when it has an invalid escape. */
+function unquote(body) {
+    const chunks = [];
+    for (const match of body.matchAll(ESCAPE_OR_TEXT)) {
+        const [text, hex, octal, unicode, wideUnicode, simple] = match;
+        if (hex || octal) {
+            const byte = parseInt(hex ?? octal, hex ? 16 : 8);
+            if (byte > 0xff)
+                return undefined;
+            chunks.push(Buffer.from([byte]));
+        }
+        else if (unicode || wideUnicode) {
+            const codePoint = parseInt(unicode ?? wideUnicode, 16);
+            if (codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff))
+                return undefined;
+            chunks.push(Buffer.from(String.fromCodePoint(codePoint)));
+        }
+        else if (simple) {
+            chunks.push(Buffer.from(SIMPLE_ESCAPES.get(simple) ?? simple));
+        }
+        else if (text === "\\") {
+            return undefined;
+        }
+        else {
+            chunks.push(Buffer.from(text));
+        }
+    }
+    return Buffer.concat(chunks).toString("utf8");
+}
+/**
+ * The import path that a string literal names, as the Go compiler reads it: a raw string without
+ * its carriage returns and an interpreted string with its escapes decoded. A string with an
+ * invalid escape keeps its text. Returns undefined when `literal` has no closing quote.
+ */
+function importPath(literal) {
+    if (literal.length < 2 || !literal.endsWith(literal[0]))
+        return undefined;
+    const body = literal.slice(1, -1);
+    return literal.startsWith("`") ? body.replaceAll("\r", "") : (unquote(body) ?? body);
+}
+/** The import path of an `ImportSpec`, or undefined when it has no complete string. */
+function specPath(spec, source) {
+    const literal = spec.getChild("String");
+    return literal ? importPath(source.slice(literal.from, literal.to)) : undefined;
+}
+/** The name that an `ImportSpec` gives the package it imports. */
+function importName(spec, path, source) {
+    const alias = spec.getChild("DefName");
+    if (alias)
+        return source.slice(alias.from, alias.to);
+    if (spec.getChild(DOT_IMPORT))
+        return DOT_IMPORT;
+    return path.slice(path.lastIndexOf("/") + 1);
+}
+/**
+ * Returns a test for the callee of a call, true when the call runs a command or code in place:
+ * a name from an import in RUNS_COMMANDS, `StartProcess` from `os`, a function literal, or an
+ * unqualified name when a dot import brings in the names of such a package.
+ */
+function runsCommandsWhenCalled(imports, source) {
+    const packages = new Set();
+    const osNames = new Set();
+    let dotPackage = false;
+    let dotOs = false;
+    for (const { path, name } of imports) {
+        if (name === BLANK_IMPORT)
+            continue;
+        if (path === "os") {
+            if (name === DOT_IMPORT)
+                dotOs = true;
+            else
+                osNames.add(name);
+        }
+        else if (exports.RUNS_COMMANDS.has(path)) {
+            if (name === DOT_IMPORT)
+                dotPackage = true;
+            else
+                packages.add(name);
+        }
+    }
+    const text = (node) => source.slice(node.from, node.to);
+    return (call) => {
+        let callee = call;
+        // The expression inside `(` and `)` is the middle child.
+        while (callee?.name === "ParenthesizedExpr")
+            callee = callee.firstChild?.nextSibling ?? null;
+        if (!callee)
+            return false;
+        if (callee.name === "FunctionLiteral")
+            return true;
+        if (callee.name === "VariableName") {
+            return dotPackage || (dotOs && text(callee) === START_PROCESS_NAME);
+        }
+        // After a parse error, `pkg.Name(x)` can come back as a conversion to the type `pkg.Name`.
+        const member = callee.getChild(callee.name === "QualifiedType" ? "TypeName" : "FieldName");
+        const qualifier = callee.firstChild;
+        if (!member || qualifier?.name !== "VariableName")
+            return false;
+        const name = text(qualifier);
+        return packages.has(name) || (osNames.has(name) && text(member) === START_PROCESS_NAME);
+    };
+}
+/**
+ * True when a call under `declaration` has a callee that `runsCommands` accepts. Skips the body of
+ * a function literal that no call uses as its callee, since it runs nothing at load.
+ */
+function callsAtLoad(declaration, runsCommands) {
+    const cursor = declaration.cursor();
+    let depth = 0;
+    for (;;) {
+        const { name } = cursor;
+        if ((name === "CallExpr" || name === "Conversion") && runsCommands(cursor.node.firstChild)) {
+            return true;
+        }
+        if (name !== "FunctionLiteral" && cursor.firstChild()) {
+            depth++;
+            continue;
+        }
+        for (;;) {
+            if (depth === 0)
+                return false;
+            if (cursor.nextSibling())
+                break;
+            cursor.parent();
+            depth--;
+        }
+    }
+}
+/**
+ * Scans one Go source file without building or running it: its imports, whether it declares a
+ * top-level `init()`, whether a top-level `var` is set by a call that runs at load (see
+ * `GoFileScan.varCalls`), whether it has a `//go:linkname` directive, the hosts of URLs in its
+ * string literals, and whether a string literal holds a long base64 run. A syntax error itself is
+ * not reported. The scan reports what it still finds around the error. The imports are those of
+ * `scanGoImports` plus any the parser finds.
+ */
+function scanGoFile(source) {
+    const scan = {
+        imports: new Set(),
+        init: false,
+        varCalls: false,
+        linkname: false,
+        hosts: new Set(),
+        blob: false,
+    };
+    let hasError = false;
+    const importNames = [];
+    const varDeclarations = [];
+    go_1.parser.parse(source).iterate({
+        enter: (ref) => {
+            if (ref.type.isError) {
+                hasError = true;
+            }
+            else if (ref.name === "ImportSpec") {
+                const path = specPath(ref.node, source);
+                if (path !== undefined) {
+                    scan.imports.add(path);
+                    importNames.push({ path, name: importName(ref.node, path, source) });
+                }
+            }
+            else if (ref.name === "VarDecl") {
+                if (ref.node.parent?.name === "SourceFile")
+                    varDeclarations.push(ref.node);
+            }
+            else if (ref.name === "FunctionDecl") {
+                const name = ref.node.getChild("DefName");
+                if (ref.node.parent?.name === "SourceFile" && name) {
+                    scan.init ||= source.slice(name.from, name.to) === "init";
+                }
+            }
+            else if (ref.name === "LineComment") {
+                scan.linkname ||= LINKNAME_DIRECTIVE.test(source.slice(ref.from, ref.to));
+            }
+            else if (ref.name === "String") {
+                const text = source.slice(ref.from, ref.to);
+                (0, hosts_1.addHosts)(text, scan.hosts);
+                scan.blob ||= hasBlob(text);
+            }
+            return undefined;
+        },
+    });
+    if (hasError && INIT_DECLARATION.test(source))
+        scan.init = true;
+    const runsCommands = runsCommandsWhenCalled(importNames, source);
+    scan.varCalls = varDeclarations.some((declaration) => callsAtLoad(declaration, runsCommands));
+    for (const path of scanGoImports(source))
+        scan.imports.add(path);
+    return scan;
+}
+/**
+ * The import paths of one Go source file, read like `go/parser` in `ImportsOnly` mode without the
+ * Lezer parser: the package clause, then the import declarations, with comments skipped between
+ * tokens. Reading stops at the first token that does not belong there and returns the paths read so
+ * far. Also returns `os.StartProcess` when the file imports `os` and holds the identifier
+ * `StartProcess` anywhere in its text.
+ */
+function scanGoImports(source) {
+    const imports = readImports(source);
+    if (imports.has("os") && START_PROCESS_IDENTIFIER.test(source))
+        imports.add(START_PROCESS);
+    return imports;
+}
+/** Reads the package clause and the import declarations of `source`. */
+function readImports(source) {
+    const imports = new Set();
+    let position = source.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK.length : 0;
+    const skipTrivia = () => {
+        TRIVIA.lastIndex = position;
+        while (TRIVIA.test(source))
+            position = TRIVIA.lastIndex;
+    };
+    // Skips trivia, then takes the token that `pattern` matches at the position, if any.
+    const take = (pattern) => {
+        skipTrivia();
+        pattern.lastIndex = position;
+        const token = pattern.exec(source)?.[0];
+        if (token !== undefined)
+            position = pattern.lastIndex;
+        return token;
+    };
+    // A loop, not a pattern: a pattern that repeats a group overflows the regular expression stack
+    // on a literal of a few million characters.
+    const takeString = () => {
+        skipTrivia();
+        const quote = source[position];
+        if (quote !== '"' && quote !== "`")
+            return undefined;
+        for (let end = position + 1; end < source.length; end++) {
+            const char = source[end];
+            if (char === quote) {
+                const literal = source.slice(position, end + 1);
+                position = end + 1;
+                return literal;
+            }
+            if (quote === '"' && char === "\n")
+                return undefined;
+            if (quote === '"' && char === "\\" && source[++end] === "\n")
+                return undefined;
+        }
+        return undefined;
+    };
+    const readSpec = () => {
+        let literal = takeString();
+        if (literal === undefined && take(IMPORT_NAME) !== undefined)
+            literal = takeString();
+        const path = literal === undefined ? undefined : importPath(literal);
+        if (path !== undefined)
+            imports.add(path);
+        return path !== undefined;
+    };
+    const readGroup = () => {
+        while (take(CLOSE_PAREN) === undefined) {
+            if (!readSpec())
+                return false;
+            take(SEMICOLON);
+        }
+        return true;
+    };
+    if (take(PACKAGE_KEYWORD) === undefined || take(IDENTIFIER) === undefined)
+        return imports;
+    take(SEMICOLON);
+    while (take(IMPORT_KEYWORD) !== undefined) {
+        if (!(take(OPEN_PAREN) === undefined ? readSpec() : readGroup()))
+            break;
+        take(SEMICOLON);
+    }
+    return imports;
+}
+
+
+/***/ }),
+
+/***/ 1813:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.compareVersions = compareVersions;
+exports.changedModules = changedModules;
+exports.mergeModuleChanges = mergeModuleChanges;
+/**
+ * The whitespace that Go's `strings.Fields` splits on. JavaScript's `\s` also matches U+FEFF and
+ * lacks U+0085.
+ */
+const FIELD_SEPARATOR = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+/** The version field of a zip line. A `/go.mod` line has a `/` in its version. */
+const VERSION_FIELD = /^v[^/]+$/;
+const HASH_FIELD = /^h1:[A-Za-z0-9+/]+=*$/;
+const SEMVER = /^v(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?)?)?$/;
+const NUMERIC = /^\d+$/;
+const LEADING_ZERO_NUMBER = /^0\d+$/;
+function order(a, b) {
+    if (a < b)
+        return -1;
+    return a > b ? 1 : 0;
+}
+function compareNumbers(a, b) {
+    return a.length === b.length ? order(a, b) : order(a.length, b.length);
+}
+/** The parts of a version that `semver.Compare` accepts, or undefined for an invalid version. */
+function parseSemver(version) {
+    const match = SEMVER.exec(version);
+    if (!match)
+        return undefined;
+    const prerelease = match[4]?.split(".") ?? [];
+    const build = match[5]?.split(".") ?? [];
+    if (prerelease.some((id) => id === "" || LEADING_ZERO_NUMBER.test(id)))
+        return undefined;
+    if (build.includes(""))
+        return undefined;
+    return { core: [match[1], match[2] ?? "0", match[3] ?? "0"], prerelease };
+}
+function compareIdentifiers(a, b) {
+    const aNumeric = NUMERIC.test(a);
+    const bNumeric = NUMERIC.test(b);
+    if (aNumeric && bNumeric)
+        return compareNumbers(a, b);
+    if (aNumeric !== bNumeric)
+        return aNumeric ? -1 : 1;
+    return order(a, b);
+}
+function comparePrerelease(a, b) {
+    if (a.length === 0 || b.length === 0)
+        return order(b.length, a.length);
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        const result = compareIdentifiers(a[i], b[i]);
+        if (result !== 0)
+            return result;
+    }
+    return order(a.length, b.length);
+}
+/**
+ * Compares two Go module versions the way `golang.org/x/mod/semver.Compare` does. Returns -1, 0
+ * or 1. The numbers compare in the order major, minor, patch. A prerelease sorts below its
+ * release, and its identifiers compare as SemVer 2.0 says. Build metadata, such as
+ * `+incompatible`, is ignored. A string that isn't a valid version sorts below every valid one,
+ * and two of them are equal.
+ */
+function compareVersions(a, b) {
+    const left = parseSemver(a);
+    const right = parseSemver(b);
+    if (!left && !right)
+        return 0;
+    if (!left)
+        return -1;
+    if (!right)
+        return 1;
+    for (let i = 0; i < left.core.length; i++) {
+        const result = compareNumbers(left.core[i], right.core[i]);
+        if (result !== 0)
+            return result;
+    }
+    return comparePrerelease(left.prerelease, right.prerelease);
+}
+/**
+ * The zip hash of each version by module path, from the zip lines of a `go.sum` file. Splits each
+ * line into fields on any run of whitespace, as the go command does, and reads only a line of 3
+ * fields, `<path> <version> h1:<base64>`.
+ */
+function zipHashes(goSum) {
+    const modules = new Map();
+    for (const line of (goSum ?? "").split("\n")) {
+        const fields = line.split(FIELD_SEPARATOR).filter((field) => field !== "");
+        if (fields.length !== 3)
+            continue;
+        const [path, version, hash] = fields;
+        if (!VERSION_FIELD.test(version) || !HASH_FIELD.test(hash))
+            continue;
+        const versions = modules.get(path) ?? new Map();
+        if (!versions.has(version))
+            versions.set(version, hash);
+        modules.set(path, versions);
+    }
+    return modules;
+}
+/**
+ * Lists the module versions that the zip lines of `head` add or move, compared with `base`, in
+ * head order. Ignores `/go.mod` lines and lines that aren't `go.sum` lines. A version that `base`
+ * has for the path is unchanged, even when `head` also has a newer one. Each other head version
+ * is a change against the highest `base` version of its path, and is new when `base` has no zip
+ * line for the path. Treats a missing `base` as empty.
+ */
+function changedModules(base, head) {
+    const before = zipHashes(base);
+    const changes = [];
+    for (const [path, versions] of zipHashes(head)) {
+        const baseVersions = before.get(path) ?? new Map();
+        let previous;
+        for (const [version, hash] of baseVersions) {
+            if (!previous || compareVersions(version, previous.version) > 0) {
+                previous = { version, hash };
+            }
+        }
+        for (const [version, hash] of versions) {
+            if (baseVersions.has(version))
+                continue;
+            changes.push({
+                path,
+                version,
+                hash,
+                previous: previous?.version,
+                previousHash: previous?.hash,
+            });
+        }
+    }
+    return changes;
+}
+/**
+ * Joins lists of changes into one, with one change for each module path and version, at the place
+ * where the pair first appears. Of changes that share a pair, keeps the one with a previous
+ * version, and among those the one with the highest previous version. Sets `hashConflict` on each
+ * kept change whose `version` or `previous` has two hashes across all the changes.
+ */
+function mergeModuleChanges(lists) {
+    const changes = lists.flat();
+    const hashes = new Map();
+    const addHash = (path, version, hash) => {
+        const key = JSON.stringify([path, version]);
+        hashes.set(key, (hashes.get(key) ?? new Set()).add(hash));
+    };
+    const conflicts = (path, version) => version !== undefined && (hashes.get(JSON.stringify([path, version]))?.size ?? 0) > 1;
+    const merged = new Map();
+    for (const change of changes) {
+        addHash(change.path, change.version, change.hash);
+        if (change.previous !== undefined && change.previousHash !== undefined) {
+            addHash(change.path, change.previous, change.previousHash);
+        }
+        const key = JSON.stringify([change.path, change.version]);
+        const kept = merged.get(key);
+        const higher = change.previous !== undefined &&
+            (kept?.previous === undefined || compareVersions(change.previous, kept.previous) > 0);
+        if (!kept || higher)
+            merged.set(key, change);
+    }
+    return [...merged.values()].map((change) => conflicts(change.path, change.version) || conflicts(change.path, change.previous)
+        ? { ...change, hashConflict: true }
+        : change);
+}
+
+
+/***/ }),
+
+/***/ 6531:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.addHosts = addHosts;
+// A host is a run of name characters or a bracketed IPv6 literal. A loop over one character class
+// reads a run of millions of characters. A repeated group overflows the regular expression stack.
+const URL_HOST = /https?:\/\/(?:[^\s/?#@"'`\\]*@)?(\[[0-9a-f:.]+\]|[a-z0-9-][a-z0-9.-]*)/gi;
+// What may not follow a host: more of a name, `$`, `{` or a further label, which mean a template
+// builds the rest of the host at run time.
+const NOT_AFTER_HOST = /[\w${-]|\.[\w$]/y;
+// Hosts that are reserved for examples and tests, with their subdomains.
+const RESERVED_HOSTS = [
+    "localhost",
+    "example",
+    "test",
+    "invalid",
+    "example.com",
+    "example.net",
+    "example.org",
+];
+/** The labels of a run of name characters before its first empty label. */
+function labelsOf(run) {
+    const empty = run.indexOf("..");
+    const labels = empty === -1 ? run : run.slice(0, empty);
+    return labels.endsWith(".") ? labels.slice(0, -1) : labels;
+}
+function isReserved(host) {
+    return RESERVED_HOSTS.some((reserved) => host === reserved || host.endsWith(`.${reserved}`));
+}
+/**
+ * Adds the hosts of the `http` and `https` URLs in `text` to `into`, in lower case, without the
+ * hosts that are reserved for examples and tests. An IPv6 host keeps its brackets. Skips a host
+ * that a template or a further label continues.
+ */
+function addHosts(text, into) {
+    for (const match of text.matchAll(URL_HOST)) {
+        const [matched, run] = match;
+        const host = run.startsWith("[") ? run : labelsOf(run);
+        NOT_AFTER_HOST.lastIndex = match.index + matched.length - run.length + host.length;
+        if (NOT_AFTER_HOST.test(text))
+            continue;
+        const lowerCase = host.toLowerCase();
+        if (!isReserved(lowerCase))
+            into.add(lowerCase);
+    }
 }
 
 
@@ -84247,15 +85679,22 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.describeDependencyDiffs = describeDependencyDiffs;
 const core = __importStar(__nccwpck_require__(7484));
+const go_report_1 = __nccwpck_require__(1668);
+const go_visibility_1 = __nccwpck_require__(353);
+const gosum_1 = __nccwpck_require__(1813);
 const lockfile_1 = __nccwpck_require__(6163);
 const npm_report_1 = __nccwpck_require__(1816);
 const report_1 = __nccwpck_require__(9588);
 const NPM_ECOSYSTEM = "npm_and_yarn";
+const GO_ECOSYSTEM = "go_modules";
 const LOCKFILE = /(^|\/)package-lock\.json$/;
 // Lockfiles that the diff doesn't read. A changed one can hold bumps that package-lock.json lacks.
 const OTHER_LOCKFILE = /(^|\/)(yarn\.lock|pnpm-lock\.yaml|npm-shrinkwrap\.json|bun\.lockb?)$/;
 // One lockfile costs two API calls, and a pull request that changes more is not a normal bump.
 const MAX_LOCKFILES = 10;
+const GO_SUM = /(^|\/)go\.sum$/;
+// One go.sum costs two API calls too.
+const MAX_GO_SUMS = 10;
 function isNotFound(error) {
     return error?.status === 404;
 }
@@ -84270,17 +85709,13 @@ async function readContent(octokit, owner, repo, path, ref) {
     return data;
 }
 /**
- * Reads the changes of one lockfile between the base and the head of the pull request. A
- * lockfile that is missing at base is new, so every package in it counts as new. The lockfile is
- * unused when either side can't be read, other than a base that is missing, when it isn't valid
- * JSON, or when the head has no `packages` map. The reason never holds lockfile content or an
- * error message.
+ * Reads a file at the base and at the head of the pull request. A file that is missing at base
+ * has an undefined `base`. The file is unused when either side can't be read, other than a base
+ * that is missing. The reason never holds file content or an error message.
  */
-async function readLockfile(octokit, owner, repo, pull, path) {
-    let base;
-    let head;
+async function readFilePair(octokit, owner, repo, pull, path) {
     try {
-        [base, head] = await Promise.all([
+        const [base, head] = await Promise.all([
             readContent(octokit, owner, repo, path, pull.baseSha).catch((error) => {
                 if (isNotFound(error))
                     return undefined;
@@ -84288,11 +85723,25 @@ async function readLockfile(octokit, owner, repo, pull, path) {
             }),
             readContent(octokit, owner, repo, path, pull.headSha),
         ]);
+        return { base, head };
     }
     catch (error) {
         const status = error?.status;
         return { unused: typeof status === "number" ? `unreadable (HTTP ${status})` : "unreadable" };
     }
+}
+/**
+ * Reads the changes of one lockfile between the base and the head of the pull request. A
+ * lockfile that is missing at base is new, so every package in it counts as new. The lockfile is
+ * unused when either side can't be read, other than a base that is missing, when it isn't valid
+ * JSON, or when the head has no `packages` map. The reason never holds lockfile content or an
+ * error message.
+ */
+async function readLockfile(octokit, owner, repo, pull, path) {
+    const pair = await readFilePair(octokit, owner, repo, pull, path);
+    if ("unused" in pair)
+        return pair;
+    const { base, head } = pair;
     try {
         const changes = (0, lockfile_1.changedPackages)(base, head);
         return changes
@@ -84352,24 +85801,75 @@ async function npmChanges(octokit, owner, repo, pull, dependencies) {
         logUnused(path, "not a package-lock.json");
     return (0, lockfile_1.mergeChanges)(unused ? [...changes, namedBumps(dependencies, elsewhere)] : changes);
 }
+function logUnusedGoSum(path, reason) {
+    // JSON.stringify keeps a crafted path on one line.
+    core.info(`Package diff: ${JSON.stringify(path)} not used (${reason}).`);
+}
+/**
+ * Reads the changes of one `go.sum` between the base and the head of the pull request. The file is
+ * unused when either side can't be read, other than a base that is missing, when either side isn't
+ * text, or when its parse throws.
+ */
+async function readGoSum(octokit, owner, repo, pull, path) {
+    const pair = await readFilePair(octokit, owner, repo, pull, path);
+    if ("unused" in pair)
+        return pair;
+    const { base, head } = pair;
+    // The API returns JSON, not text, for a directory or a submodule.
+    if ((base !== undefined && typeof base !== "string") || typeof head !== "string") {
+        return { unused: "not a text file" };
+    }
+    try {
+        return { changes: (0, gosum_1.changedModules)(base, head) };
+    }
+    catch {
+        return { unused: "can't be parsed" };
+    }
+}
+/**
+ * The Go modules that the changed `go.sum` files add or move to another version, marked public
+ * or not. Reads at most MAX_GO_SUMS files, in path order. A `go.sum` that is not used is logged
+ * with the reason and adds no module.
+ */
+async function goChanges(octokit, owner, repo, pull) {
+    const goSums = [...new Set(pull.files.filter((file) => GO_SUM.test(file)))].sort();
+    const reads = await Promise.all(goSums.slice(0, MAX_GO_SUMS).map((path) => readGoSum(octokit, owner, repo, pull, path)));
+    const changes = [];
+    reads.forEach((read, index) => {
+        if ("unused" in read)
+            logUnusedGoSum(goSums[index], read.unused);
+        else
+            changes.push(read.changes);
+    });
+    for (const path of goSums.slice(MAX_GO_SUMS)) {
+        logUnusedGoSum(path, `over the limit of ${MAX_GO_SUMS} go.sum files`);
+    }
+    return (0, go_visibility_1.markPublicModules)(octokit, (0, gosum_1.mergeModuleChanges)(changes));
+}
 /**
  * Describes what changed inside the packages that a Dependabot pull request bumps: the pip and
- * uv packages Dependabot names, and every npm package that the changed `package-lock.json` files
- * add or move to another version. Reads at most MAX_LOCKFILES lockfiles, in path order. Also
- * checks the npm bumps Dependabot names for a lockfile that can't be read or has no `packages`
- * map, for a lockfile over the cap, when no `package-lock.json` changed, and when the pull
- * request changes a `yarn.lock`, `pnpm-lock.yaml`, `npm-shrinkwrap.json`, `bun.lock` or
- * `bun.lockb`. Skips a named bump whose name or `@scope/` a lockfile that it read resolves from
- * another registry. Logs each lockfile it doesn't use with the reason. Returns the Python and
- * npm sections as markdown joined by a blank line, or undefined when neither has one. Never
- * throws.
+ * uv packages Dependabot names, every npm package that the changed `package-lock.json` files add
+ * or move to another version, and every Go module that the changed `go.sum` files add or move to
+ * another version. Reads at most MAX_LOCKFILES lockfiles and at most MAX_GO_SUMS `go.sum` files,
+ * each in path order. Also checks the npm bumps Dependabot names for a lockfile that can't be
+ * read or has no `packages` map, for a lockfile over the cap, when no `package-lock.json`
+ * changed, and when the pull request changes a `yarn.lock`, `pnpm-lock.yaml`,
+ * `npm-shrinkwrap.json`, `bun.lock` or `bun.lockb`. Skips a named bump whose name or `@scope/` a
+ * lockfile that it read resolves from another registry. Takes the Go modules from the `go.sum`
+ * files alone, and downloads only those that `markPublicModules` marks public. Runs the npm part
+ * when a dependency has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`.
+ * Logs each lockfile and `go.sum` it doesn't use with the reason. Returns the Python, npm and Go
+ * sections as markdown joined by a blank line, or undefined when none has one. Never throws.
  */
 async function describeDependencyDiffs(octokit, owner, repo, pull, dependencies, options) {
     const python = await (0, report_1.describePackageDiffs)(dependencies, options);
     const npm = dependencies.some((dep) => dep.ecosystem === NPM_ECOSYSTEM)
         ? await (0, npm_report_1.describeNpmDiffs)(await npmChanges(octokit, owner, repo, pull, dependencies), options)
         : undefined;
-    const sections = [python, npm].filter((section) => section !== undefined);
+    const go = dependencies.some((dep) => dep.ecosystem === GO_ECOSYSTEM)
+        ? await (0, go_report_1.describeGoDiffs)(await goChanges(octokit, owner, repo, pull), options)
+        : undefined;
+    const sections = [python, npm, go].filter((section) => section !== undefined);
     return sections.length > 0 ? sections.join("\n\n") : undefined;
 }
 
@@ -84385,6 +85885,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.scriptCapability = scriptCapability;
 exports.scanScript = scanScript;
 const javascript_1 = __nccwpck_require__(542);
+const hosts_1 = __nccwpck_require__(6531);
 // A module counts as a use when it is listed, with or without the `node:` prefix.
 const MODULE_CAPABILITIES = new Map([
     ["child_process", "process"],
@@ -84411,20 +85912,6 @@ const IDENTIFIERS = new Set([
 ]);
 const COMMENTS = new Set(["LineComment", "BlockComment"]);
 const OBFUSCATED_NAME = /^_0x[0-9a-f]{4,}$/;
-// A host is a name or a bracketed IPv6 literal. A name ends at the first character that can't
-// belong to it, but not before `${` or a further label, which mean the template builds the rest
-// of the host at run time.
-const URL_HOST = /https?:\/\/(?:[^\s/?#@"'`\\]*@)?(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?![\w${-]|\.[\w$])/gi;
-// Hosts that are reserved for examples and tests, with their subdomains.
-const RESERVED_HOSTS = [
-    "localhost",
-    "example",
-    "test",
-    "invalid",
-    "example.com",
-    "example.net",
-    "example.org",
-];
 /** The capability a use stands for, or undefined for a name that is not a capability. */
 function scriptCapability(use) {
     return MODULE_CAPABILITIES.get(use) ?? CALL_CAPABILITIES.get(use);
@@ -84440,9 +85927,6 @@ function literalText(node, source) {
 function moduleUse(specifier) {
     const name = specifier?.replace(/^node:/, "").split("/")[0];
     return name !== undefined && MODULE_CAPABILITIES.has(name) ? name : undefined;
-}
-function isReserved(host) {
-    return RESERVED_HOSTS.some((reserved) => host === reserved || host.endsWith(`.${reserved}`));
 }
 /** The node before `node` among its siblings that is not a comment, or null. */
 function previousCode(node) {
@@ -84507,11 +85991,7 @@ function scanScript(source) {
                 addModule(declaredSpecifier(ref.node, source));
             }
             else if (ref.name === "String" || ref.name === "TemplateString") {
-                for (const match of source.slice(ref.from, ref.to).matchAll(URL_HOST)) {
-                    const host = match[1].toLowerCase();
-                    if (!isReserved(host))
-                        scan.hosts.add(host);
-                }
+                (0, hosts_1.addHosts)(source.slice(ref.from, ref.to), scan.hosts);
             }
             else if (!scan.obfuscated && IDENTIFIERS.has(ref.name)) {
                 scan.obfuscated = OBFUSCATED_NAME.test(source.slice(ref.from, ref.to));
@@ -84802,6 +86282,7 @@ exports.isPackageName = isPackageName;
 exports.fetchManifest = fetchManifest;
 exports.fetchTarball = fetchTarball;
 const crypto_1 = __nccwpck_require__(6982);
+const download_1 = __nccwpck_require__(654);
 const REGISTRY_HOST = "registry.npmjs.org";
 const MAX_TARBALL_MIB = 50;
 const MAX_TARBALL_BYTES = MAX_TARBALL_MIB * 1024 * 1024;
@@ -84889,24 +86370,6 @@ function hostedOnRegistry(tarball) {
     }
 }
 /**
- * Reads a body into one buffer. Cancels the stream and throws `tooLarge()` as soon as the body
- * passes MAX_TARBALL_BYTES, so an oversized body is never held whole.
- */
-async function readCapped(body, tooLarge) {
-    const reader = body.getReader();
-    const chunks = [];
-    let total = 0;
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-        total += chunk.value.length;
-        if (total > MAX_TARBALL_BYTES) {
-            await reader.cancel();
-            throw tooLarge();
-        }
-        chunks.push(chunk.value);
-    }
-    return Buffer.concat(chunks);
-}
-/**
  * Downloads the tarball that a manifest names and checks it against the sha512 in
  * `dist.integrity`. Follows no redirect, downloads only over HTTPS from registry.npmjs.org, and
  * gives the request TIMEOUT_MS. Throws, before any download, when the tarball is hosted
@@ -84933,7 +86396,7 @@ async function fetchTarball(manifest, fetchFn = fetch) {
     if (Number(download.headers?.get("content-length")) > MAX_TARBALL_BYTES)
         throw tooLarge();
     const bytes = download.body
-        ? await readCapped(download.body, tooLarge)
+        ? await (0, download_1.readCapped)(download.body, MAX_TARBALL_BYTES, tooLarge)
         : Buffer.from(await download.arrayBuffer());
     if (bytes.length > MAX_TARBALL_BYTES)
         throw tooLarge();
@@ -84962,13 +86425,6 @@ const MAX_FILES = 3;
 // A `preinstall` line can hold a whole obfuscated payload. The first part says what it does.
 const MAX_COMMAND_CHARS = 300;
 const MOVED_REGISTRY_LINE = "- Moved to the public npm registry from another registry, so the previous version is not compared.";
-const KIB = 1024;
-const MIB = 1024 * KIB;
-function size(bytes) {
-    return bytes < MIB
-        ? `${(0, format_1.count)(Math.max(1, Math.round(bytes / KIB)))} KiB`
-        : `${(bytes / MIB).toFixed(1)} MiB`;
-}
 /** A version as it can stand in a line of markdown: as it is when semver, else a code span. */
 function versionText(version) {
     return (0, npm_registry_1.isPackageVersion)(version) ? version : (0, format_1.code)(version);
@@ -84980,12 +86436,12 @@ function filesLine(diff) {
     const [filesBefore, filesAfter] = diff.scriptFiles;
     const [sizeBefore, sizeAfter] = diff.unpackedSize;
     if (diff.isNew) {
-        const unpacked = sizeAfter > 0 ? ` Unpacked size: ${size(sizeAfter)}.` : "";
+        const unpacked = sizeAfter > 0 ? ` Unpacked size: ${(0, format_1.byteSize)(sizeAfter)}.` : "";
         return `- JavaScript files: ${(0, format_1.count)(filesAfter)}.${unpacked}`;
     }
     const files = `- JavaScript files: ${(0, format_1.count)(filesBefore)} before, ${(0, format_1.count)(filesAfter)} after.`;
     return sizeBefore > 0 && sizeAfter > 0
-        ? `${files} Unpacked size: ${size(sizeBefore)} before, ${size(sizeAfter)} after.`
+        ? `${files} Unpacked size: ${(0, format_1.byteSize)(sizeBefore)} before, ${(0, format_1.byteSize)(sizeAfter)} after.`
         : files;
 }
 function renderDiff(diff) {
@@ -85089,8 +86545,7 @@ async function describeNpmDiffs(changes, options = {}) {
             body = renderDiff(diff);
         }
         catch (error) {
-            const reason = error instanceof Error ? error.message : String(error);
-            body = [`Not checked: ${(0, format_1.sentence)((0, format_1.plain)(reason))}`];
+            body = [(0, format_1.notChecked)(error)];
         }
         if (change.previousElsewhere)
             body.unshift(MOVED_REGISTRY_LINE);
@@ -85474,6 +86929,17 @@ const PYPI_ECOSYSTEMS = new Set(["pip", "uv"]);
 const MAX_PACKAGES = 10;
 const MAX_NAMES = 10;
 const MAX_FILES = 3;
+// Up to 64 characters of a Python version, including an epoch (`1!2.0`) and a local part
+// (`1.0+x_y-z`). An underscore stands only between letters or digits, where markdown doesn't read
+// it as emphasis.
+const PLAIN_VERSION = /^(?:[0-9A-Za-z.+!-]|(?<=[0-9A-Za-z])_(?=[0-9A-Za-z])){1,64}$/;
+/**
+ * A version as it can stand in a line of markdown: as it is when PLAIN_VERSION matches, else a code
+ * span.
+ */
+function versionText(version) {
+    return PLAIN_VERSION.test(version) ? version : (0, format_1.code)(version);
+}
 function bumpsToCheck(dependencies) {
     const seen = new Set();
     const bumps = [];
@@ -85557,15 +87023,14 @@ async function describePackageDiffs(dependencies, options = {}) {
     const checkTime = (0, format_1.startClock)(options.now ?? Date.now);
     const sections = [];
     for (const bump of bumps.slice(0, MAX_PACKAGES)) {
-        const heading = `### ${(0, format_1.code)(bump.name)} ${(0, format_1.plain)(bump.previous)} → ${(0, format_1.plain)(bump.version)}`;
+        const heading = `### ${(0, format_1.code)(bump.name)} ${versionText(bump.previous)} → ${versionText(bump.version)}`;
         let body;
         try {
             checkTime();
             body = await describeBump(bump, options.fetchFn, checkTime);
         }
         catch (error) {
-            const reason = error instanceof Error ? error.message : String(error);
-            body = [`Not checked: ${(0, format_1.sentence)((0, format_1.plain)(reason))}`];
+            body = [(0, format_1.notChecked)(error)];
         }
         sections.push([heading, "", ...body].join("\n"));
     }
@@ -85742,8 +87207,53 @@ function readTarball(archive, limits = exports.TARBALL_LIMITS) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.WheelError = exports.WHEEL_LIMITS = void 0;
+exports.WHEEL_LIMITS = void 0;
 exports.readWheel = readWheel;
+const zip_1 = __nccwpck_require__(4315);
+exports.WHEEL_LIMITS = {
+    maxEntries: 20_000,
+    maxFileBytes: 2 * 1024 * 1024,
+    maxTotalBytes: 100 * 1024 * 1024,
+};
+/**
+ * Lists the entries of a wheel, which is a zip archive, and reads the text of its Python files.
+ * Skips a Python file larger than `limits.maxFileBytes`. Throws a ZipError when the archive
+ * isn't a zip, is truncated or ZIP64, has more than `limits.maxEntries` entries, or its Python
+ * files hold more than `limits.maxTotalBytes` together. Also throws when a Python file is
+ * encrypted, uses a method other than stored or deflate, or doesn't match its declared size.
+ */
+function readWheel(archive, limits = exports.WHEEL_LIMITS) {
+    const contents = { paths: [], sources: new Map(), skipped: [] };
+    let total = 0;
+    for (const entry of (0, zip_1.listZipEntries)(archive, limits.maxEntries)) {
+        contents.paths.push(entry.path);
+        if (!entry.path.endsWith(".py"))
+            continue;
+        if (entry.size > limits.maxFileBytes) {
+            contents.skipped.push(entry.path);
+            continue;
+        }
+        total += entry.size;
+        if (total > limits.maxTotalBytes) {
+            throw new zip_1.ZipError(`The Python files hold more than ${limits.maxTotalBytes} bytes in total.`);
+        }
+        contents.sources.set(entry.path, (0, zip_1.readZipEntry)(archive, entry).toString("utf8"));
+    }
+    return contents;
+}
+
+
+/***/ }),
+
+/***/ 4315:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.ZipError = void 0;
+exports.listZipEntries = listZipEntries;
+exports.readZipEntry = readZipEntry;
 const zlib_1 = __nccwpck_require__(3106);
 const END_SIGNATURE = 0x06054b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
@@ -85757,22 +87267,17 @@ const ZIP64_OFFSET = 0xffffffff;
 const ENCRYPTED = 0x1;
 const STORED = 0;
 const DEFLATED = 8;
-exports.WHEEL_LIMITS = {
-    maxEntries: 20_000,
-    maxFileBytes: 2 * 1024 * 1024,
-    maxTotalBytes: 100 * 1024 * 1024,
-};
-/** Thrown when readWheel can't read an archive. */
-class WheelError extends Error {
+/** Thrown when an archive can't be read or breaks a limit. */
+class ZipError extends Error {
     constructor(message) {
         super(message);
-        this.name = "WheelError";
+        this.name = "ZipError";
     }
 }
-exports.WheelError = WheelError;
+exports.ZipError = ZipError;
 function within(archive, start, length) {
     if (start < 0 || length < 0 || start + length > archive.length) {
-        throw new WheelError("The archive is truncated or malformed.");
+        throw new ZipError("The archive is truncated or malformed.");
     }
 }
 function findEnd(archive) {
@@ -85781,14 +87286,58 @@ function findEnd(archive) {
         if (archive.readUInt32LE(at) === END_SIGNATURE)
             return at;
     }
-    throw new WheelError("The archive is not a zip file.");
+    throw new ZipError("The archive is not a zip file.");
 }
-function readEntry(archive, entry) {
+/**
+ * Lists the entries of a zip archive, in archive order, without reading their data. Throws a
+ * ZipError when the archive isn't a zip, is truncated or ZIP64, or has more than `maxEntries`
+ * entries.
+ */
+function listZipEntries(archive, maxEntries) {
+    const end = findEnd(archive);
+    const count = archive.readUInt16LE(end + 10);
+    const directorySize = archive.readUInt32LE(end + 12);
+    const directoryStart = archive.readUInt32LE(end + 16);
+    if (count === ZIP64_COUNT || directoryStart === ZIP64_OFFSET) {
+        throw new ZipError("ZIP64 archives are not supported.");
+    }
+    if (count > maxEntries) {
+        throw new ZipError(`The archive has more than ${maxEntries} entries.`);
+    }
+    within(archive, directoryStart, directorySize);
+    const entries = [];
+    let at = directoryStart;
+    for (let index = 0; index < count; index++) {
+        within(archive, at, CENTRAL_SIZE);
+        if (archive.readUInt32LE(at) !== CENTRAL_SIGNATURE) {
+            throw new ZipError("The archive is truncated or malformed.");
+        }
+        const nameLength = archive.readUInt16LE(at + 28);
+        within(archive, at + CENTRAL_SIZE, nameLength);
+        entries.push({
+            path: archive.toString("utf8", at + CENTRAL_SIZE, at + CENTRAL_SIZE + nameLength),
+            flags: archive.readUInt16LE(at + 8),
+            method: archive.readUInt16LE(at + 10),
+            compressedSize: archive.readUInt32LE(at + 20),
+            size: archive.readUInt32LE(at + 24),
+            localOffset: archive.readUInt32LE(at + 42),
+        });
+        at += CENTRAL_SIZE + nameLength + archive.readUInt16LE(at + 30) + archive.readUInt16LE(at + 32);
+    }
+    return entries;
+}
+/**
+ * Reads the content of one entry of a zip archive. Throws a ZipError when the entry is
+ * encrypted, uses a method other than stored or deflate, lies outside the archive, or doesn't
+ * match its declared size. Inflates at most the declared size, so a small entry can't grow
+ * into gigabytes.
+ */
+function readZipEntry(archive, entry) {
     if (entry.flags & ENCRYPTED)
-        throw new WheelError(`${entry.path} is encrypted.`);
+        throw new ZipError(`${entry.path} is encrypted.`);
     within(archive, entry.localOffset, LOCAL_SIZE);
     if (archive.readUInt32LE(entry.localOffset) !== LOCAL_SIGNATURE) {
-        throw new WheelError("The archive is truncated or malformed.");
+        throw new ZipError("The archive is truncated or malformed.");
     }
     const dataStart = entry.localOffset +
         LOCAL_SIZE +
@@ -85796,18 +87345,17 @@ function readEntry(archive, entry) {
         archive.readUInt16LE(entry.localOffset + 28);
     within(archive, dataStart, entry.compressedSize);
     const data = archive.subarray(dataStart, dataStart + entry.compressedSize);
-    const mismatch = new WheelError(`${entry.path} does not match its declared size.`);
+    const mismatch = new ZipError(`${entry.path} does not match its declared size.`);
     if (entry.method === STORED) {
         if (data.length !== entry.size)
             throw mismatch;
         return data;
     }
     if (entry.method !== DEFLATED) {
-        throw new WheelError(`${entry.path} uses compression method ${entry.method}.`);
+        throw new ZipError(`${entry.path} uses compression method ${entry.method}.`);
     }
     let inflated;
     try {
-        // The cap stops a small entry from inflating into gigabytes.
         inflated = (0, zlib_1.inflateRawSync)(data, { maxOutputLength: Math.max(entry.size, 1) });
     }
     catch {
@@ -85816,59 +87364,6 @@ function readEntry(archive, entry) {
     if (inflated.length !== entry.size)
         throw mismatch;
     return inflated;
-}
-/**
- * Lists the entries of a wheel, which is a zip archive, and reads the text of its Python files.
- * Skips a Python file larger than `limits.maxFileBytes`. Throws a WheelError when the archive
- * isn't a zip, is truncated or ZIP64, has more than `limits.maxEntries` entries, or its Python
- * files hold more than `limits.maxTotalBytes` together. Also throws when a Python file is
- * encrypted, uses a method other than stored or deflate, or doesn't match its declared size.
- */
-function readWheel(archive, limits = exports.WHEEL_LIMITS) {
-    const end = findEnd(archive);
-    const count = archive.readUInt16LE(end + 10);
-    const directorySize = archive.readUInt32LE(end + 12);
-    const directoryStart = archive.readUInt32LE(end + 16);
-    if (count === ZIP64_COUNT || directoryStart === ZIP64_OFFSET) {
-        throw new WheelError("ZIP64 archives are not supported.");
-    }
-    if (count > limits.maxEntries) {
-        throw new WheelError(`The archive has more than ${limits.maxEntries} entries.`);
-    }
-    within(archive, directoryStart, directorySize);
-    const contents = { paths: [], sources: new Map(), skipped: [] };
-    let total = 0;
-    let at = directoryStart;
-    for (let index = 0; index < count; index++) {
-        within(archive, at, CENTRAL_SIZE);
-        if (archive.readUInt32LE(at) !== CENTRAL_SIGNATURE) {
-            throw new WheelError("The archive is truncated or malformed.");
-        }
-        const nameLength = archive.readUInt16LE(at + 28);
-        within(archive, at + CENTRAL_SIZE, nameLength);
-        const entry = {
-            path: archive.toString("utf8", at + CENTRAL_SIZE, at + CENTRAL_SIZE + nameLength),
-            flags: archive.readUInt16LE(at + 8),
-            method: archive.readUInt16LE(at + 10),
-            compressedSize: archive.readUInt32LE(at + 20),
-            size: archive.readUInt32LE(at + 24),
-            localOffset: archive.readUInt32LE(at + 42),
-        };
-        at += CENTRAL_SIZE + nameLength + archive.readUInt16LE(at + 30) + archive.readUInt16LE(at + 32);
-        contents.paths.push(entry.path);
-        if (!entry.path.endsWith(".py"))
-            continue;
-        if (entry.size > limits.maxFileBytes) {
-            contents.skipped.push(entry.path);
-            continue;
-        }
-        total += entry.size;
-        if (total > limits.maxTotalBytes) {
-            throw new WheelError(`The Python files hold more than ${limits.maxTotalBytes} bytes in total.`);
-        }
-        contents.sources.set(entry.path, readEntry(archive, entry).toString("utf8"));
-    }
-    return contents;
 }
 
 
@@ -95816,6 +97311,123 @@ exports.TreeBuffer = TreeBuffer;
 exports.TreeCursor = TreeCursor;
 exports.TreeFragment = TreeFragment;
 exports.parseMixed = parseMixed;
+
+
+/***/ }),
+
+/***/ 6723:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+
+var lr = __nccwpck_require__(1396);
+var highlight = __nccwpck_require__(9107);
+
+// This file was generated by lezer-generator. You probably shouldn't edit it.
+const insertedSemi = 177,
+  space$1 = 179,
+  identifier = 184,
+  String = 12,
+  closeParen$1 = 13,
+  Number = 17,
+  Rune = 20,
+  closeBrace$1 = 25,
+  closeBracket = 53,
+  IncDecOp = 95,
+  _return = 142,
+  _break = 144,
+  _continue = 145,
+  fallthrough = 148;
+
+const newline = 10, carriageReturn = 13, space = 32, tab = 9, slash = 47, closeParen = 41, closeBrace = 125;
+
+const semicolon = new lr.ExternalTokenizer((input, stack) => {
+  for (let scan = 0, next = input.next;;) {
+    if (stack.context && (next < 0 || next == newline || next == carriageReturn ||
+                          next == slash && input.peek(scan + 1) == slash) ||
+        next == closeParen || next == closeBrace)
+      input.acceptToken(insertedSemi);
+    if (next != space && next != tab) break
+    next = input.peek(++scan);
+  }
+}, {contextual: true});
+
+let trackedTokens = new Set([IncDecOp, identifier, Rune, String, Number,
+                             _break, _continue, _return, fallthrough,
+                             closeParen$1, closeBracket, closeBrace$1]);
+
+const trackTokens = new lr.ContextTracker({
+  start: false,
+  shift: (context, term) => term == space$1 ? context : trackedTokens.has(term)
+});
+
+const goHighlighting = highlight.styleTags({
+  "func interface struct chan map const type var": highlight.tags.definitionKeyword,
+  "import package": highlight.tags.moduleKeyword,
+  "switch for go select return break continue goto fallthrough case if else defer": highlight.tags.controlKeyword,
+  "range": highlight.tags.keyword,
+  Bool: highlight.tags.bool,
+  String: highlight.tags.string,
+  Rune: highlight.tags.character,
+  Number: highlight.tags.number,
+  Nil: highlight.tags.null,
+  VariableName: highlight.tags.variableName,
+  DefName: highlight.tags.definition(highlight.tags.variableName),
+  TypeName: highlight.tags.typeName,
+  LabelName: highlight.tags.labelName,
+  FieldName: highlight.tags.propertyName,
+  "FunctionDecl/DefName": highlight.tags.function(highlight.tags.definition(highlight.tags.variableName)),
+  "TypeSpec/DefName": highlight.tags.definition(highlight.tags.typeName),
+  "CallExpr/VariableName": highlight.tags.function(highlight.tags.variableName),
+  LineComment: highlight.tags.lineComment,
+  BlockComment: highlight.tags.blockComment,
+  LogicOp: highlight.tags.logicOperator,
+  ArithOp: highlight.tags.arithmeticOperator,
+  BitOp: highlight.tags.bitwiseOperator,
+  "DerefOp .": highlight.tags.derefOperator,
+  "UpdateOp IncDecOp": highlight.tags.updateOperator,
+  CompareOp: highlight.tags.compareOperator,
+  "= :=": highlight.tags.definitionOperator,
+  "<-": highlight.tags.operator,
+  "~ \"*\"": highlight.tags.modifier,
+  "; ,": highlight.tags.separator,
+  "... :": highlight.tags.punctuation,
+  "( )": highlight.tags.paren,
+  "[ ]": highlight.tags.squareBracket,
+  "{ }": highlight.tags.brace,
+});
+
+// This file was generated by lezer-generator. You probably shouldn't edit it.
+const spec_identifier = {__proto__:null,package:10, import:18, true:380, false:380, nil:383, struct:48, func:68, interface:78, chan:94, map:118, make:157, new:159, const:204, type:212, var:224, if:236, else:238, switch:242, case:248, default:250, for:260, range:266, go:270, select:274, return:284, break:288, continue:290, goto:292, fallthrough:296, defer:300};
+const parser = lr.LRParser.deserialize({
+  version: 14,
+  states: "!=xO#{QQOOP$SOQOOO&UQTO'#CbO&]QRO'#FlO]QQOOOOQP'#Cn'#CnOOQP'#Co'#CoO&eQQO'#C|O(kQQO'#C{O)]QRO'#GiO+tQQO'#D_OOQP'#Ge'#GeO+{QQO'#GeO.aQTO'#GaO.hQQO'#D`OOQP'#Gm'#GmO.mQRO'#GdO/hQQO'#DgOOQP'#Gd'#GdO/uQQO'#DrO2bQQO'#DsO4QQTO'#GqO,^QTO'#GaO4XQQO'#DxO4^QQO'#D{OOQO'#EQ'#EQOOQO'#ER'#EROOQO'#ES'#ESOOQO'#ET'#ETO4cQQO'#EPO5}QQO'#EPOOQP'#Ga'#GaO6UQQO'#E`O6^QQO'#EcOOQP'#G`'#G`O6cQQO'#EsOOQP'#G_'#G_O&]QRO'#FnOOQO'#Fn'#FnO9QQQO'#G^QOQQOOO&]QROOO9XQQO'#C`O9^QSO'#CdO9lQQO'#C}O9tQQO'#DSO9yQQO'#D[O:kQQO'#CsO:pQQO'#DhO:uQQO'#EeO:}QQO'#EiO;VQQO'#EoO;_QQO'#EuO<uQQO'#ExO<|QQO'#FRO4cQQO'#FWO=WQQO'#FYO=]QRO'#F_O=jQRO'#FaO=uQQO'#FaOOQP'#Fe'#FeO4cQQO'#FgP=zOWO'#C^POOO)CAz)CAzOOQO'#G]'#G]OOQO,5<W,5<WOOQO-E9j-E9jO?TQTO'#CqOOQO'#C|'#C|OOQP,59g,59gO?tQQO'#D_O@fQSO'#FuO@kQQO'#C}O@pQQO'#D[O9XQQO'#FqO@uQRO,5=TOAyQQO,59yOCVQSO,5:[O@kQQO'#C}OCaQQO'#DjOOQP,59^,59^OOQO,5<a,5<aO?tQQO'#DeOOQO,5:e,5:eOOQO-E9s-E9sOOQP,59z,59zOOQP,59|,59|OCqQSO,5:QO(kQQO,5:ROC{QQO,5:RO&]QRO'#FxOOQO'#Fx'#FxOFjQQO'#GpOFwQQO,5:^OF|QQO,5:_OHdQQO,5:`OHlQQO,5:aOHvQRO'#FyOIaQRO,5=]OIuQQO'#DzOOQP,5:d,5:dOOQO'#EV'#EVOOQO'#EW'#EWOOQO'#EX'#EXOOQO'#EZ'#EZOOQO'#E['#E[O4cQQO,5:pO4cQQO,5:pO4cQQO,5:pO4cQQO,5:pO4cQQO,5:pO4cQQO,5:wOOQP,5:x,5:xO?tQQO'#EOOOQP,5:g,5:gOOQP,5:k,5:kO9yQQO,59vO4cQQO,5:zO4cQQO,5:}OI|QRO,5;_OOQO,5<Y,5<YOOQO-E9l-E9lO]QQOOOOQP'#Cb'#CbOOQP,58z,58zOOQP'#Cf'#CfOJWQQO'#CfOJ]QSO'#CkOOQP,59O,59OOJkQQO'#DPOLZQQO,5<UOLbQQO,59iOLsQQO,5<TOMpQQO'#DUOOQP,59n,59nOOQP,59v,59vONfQQO,59vONmQQO'#CwOOQP,59_,59_O?tQQO,5:SONxQRO'#EgO! VQQO'#EhOOQP,5;P,5;PO! |QQO'#EkO!!WQQO'#EnOOQP,5;T,5;TO!!`QRO'#EqO!!mQQO'#ErOOQP,5;Z,5;ZO!!uQTO'#CbO!!|QTO,5;aO&]QRO,5;aO!#WQQO,5;jO!$yQTO,5;dO!%WQQO'#EzOOQP,5;d,5;dO&]QRO,5;dO!%cQSO,5;mO!%mQQO'#E`O!%uQQO'#EcO!%zQQO'#FTO!&UQQO'#FTOOQP,5;m,5;mO!&ZQQO,5;mO!&`QTO,5;rO!&mQQO'#F[OOQP,5;t,5;tO!&xQTO'#GqOOQP,5;y,5;yOOQP'#Et'#EtOOQP,5;{,5;{O!']QTO,5<RPOOO'#Fk'#FkP!'jOWO,58xPOOO,58x,58xO!'uQQO,59yO!'zQQO'#GgOOQP,59i,59iO(kQQO,59vOOQP,5<],5<]OOQP-E9o-E9oOOQP1G/e1G/eOOQP1G/v1G/vO!([QSO'#DlO!(lQQO'#DlO!(wQQO'#DkOOQO'#Go'#GoO!(|QQO'#GoO!)UQQO,5:UO!)ZQQO'#GnO!)fQQO,5:PPOQO'#Cq'#CqO(kQQO1G/lOOQP1G/m1G/mO(kQQO1G/mOOQO,5<d,5<dOOQO-E9v-E9vOOQP1G/x1G/xO!)kQSO1G/yOOQP'#Cy'#CyOOQP1G/z1G/zO?tQQO1G/}O!)xQSO1G/{O!*YQQO1G/|O!*gQTO,5<eOOQP-E9w-E9wOOQP,5:f,5:fO!+QQQO,5:fOOQP1G0[1G0[O!,vQTO1G0[O!.wQTO1G0[O!/OQTO1G0[O!0pQTO1G0[O!1QQTO1G0cO!1bQQO,5:jOOQP1G/b1G/bOOQP1G0f1G0fOOQP1G0i1G0iOOQP1G0y1G0yOOQP,59Q,59QO&]QRO'#FmO!1mQSO,59VOOQP,59V,59VOOQO'#DQ'#DQO?tQQO'#DQO!1{QQO'#DQOOQO'#Gh'#GhO!2SQQO'#GhO!2[QQO,59kO!2aQSO'#CqOJkQQO'#DPOOQP,5=R,5=RO@kQQO1G1pOOQP1G/w1G/wO.hQQO'#ElO!2rQRO1G1oO@kQQO1G1oO@kQQO'#DVO?tQQO'#DWOOQP'#Gk'#GkO!2}QRO'#GjOOQP'#Gj'#GjO&]QRO'#FsO!3`QQO,59pOOQP,59p,59pO!3gQRO'#CxO!3uQQO'#CxO!3|QRO'#CxO.hQQO'#CxO&]QRO'#FoO!4XQQO,59cOOQP,59c,59cO!4dQQO1G/nO4cQQO,5;RO!4iQQO,5;RO&]QRO'#FzO!4nQQO,5;SOOQP,5;S,5;SO!6aQQO'#DgO?tQQO,5;VOOQP,5;V,5;VO&]QRO'#F}O!6hQQO,5;YOOQP,5;Y,5;YO!6pQRO,5;]O4cQQO,5;]O&]QRO'#GOO!6{QQO,5;^OOQP,5;^,5;^O!7TQRO1G0{O!7`QQO1G0{O4cQQO1G1UO!8vQQO1G1UOOQP1G1O1G1OO!9OQQO'#GPO!9YQQO,5;fOOQP,5;f,5;fO4cQQO'#E{O!9eQQO'#E{O<uQQO1G1OOOQP1G1X1G1XO!9jQQO,5:zO!9jQQO,5:}O!9tQSO,5;oO!:OQQO,5;oO!:VQQO,5;oO!9OQQO'#GRO!:aQQO,5;vOOQP,5;v,5;vO!<PQQO'#F]O!<WQQO'#F]POOO-E9i-E9iPOOO1G.d1G.dO!<]QQO,5:VO!<gQQO,5=ZO!<tQQO,5=ZOOQP1G/p1G/pO!<|QQO,5=YO!=WQQO,5=YOOQP1G/k1G/kOOQP7+%W7+%WOOQP7+%X7+%XOOQP7+%e7+%eO!=cQQO7+%eO!=hQQO7+%iOOQP7+%g7+%gO!=mQQO7+%gO!=rQQO7+%hO!>PQSO7+%hOOQP7+%h7+%hO4cQQO7+%hOOQP1G0Q1G0QO!>^QQO1G0QOOQP1G0U1G0UO!>fQQO1G0UOF|QQO1G0UOOQO,5<X,5<XOOQO-E9k-E9kOOQP1G.q1G.qOOQO,59l,59lO?tQQO,59lO!?cQQO,5=SO!?jQQO,5=SOOQP1G/V1G/VO!?rQQO,59yO!?}QRO7+'[O!@YQQO'#EmO!@dQQO'#HOO!@lQQO,5;WOOQP7+'Z7+'ZO!@qQRO7+'ZOOQP,59q,59qOOQP,59r,59rOOQO'#DZ'#DZO!@]QQO'#FtO!@|QRO,59tOOQO,5<_,5<_OOQO-E9q-E9qOOQP1G/[1G/[OOQP,59d,59dOHgQQO'#FpO!3uQQO,59dO!A_QRO,59dO!AjQRO,59dOOQO,5<Z,5<ZOOQO-E9m-E9mOOQP1G.}1G.}O(kQQO7+%YOOQP1G0m1G0mO4cQQO1G0mOOQO,5<f,5<fOOQO-E9x-E9xOOQP1G0n1G0nO!AxQQO'#GdOOQP1G0q1G0qOOQO,5<i,5<iOOQO-E9{-E9{OOQP1G0t1G0tO4cQQO1G0wOOQP1G0w1G0wOOQO,5<j,5<jOOQO-E9|-E9|OOQP1G0x1G0xO!B]QQO7+&gO!BeQSO7+&gO!CsQSO7+&pO!CzQQO7+&pOOQO,5<k,5<kOOQO-E9}-E9}OOQP1G1Q1G1QO!DRQQO,5;gOOQO,5;g,5;gO!DWQSO7+&jOOQP7+&j7+&jO!DbQQO7+&pO!7`QQO1G1[O!DgQQO1G1ZOOQO1G1Z1G1ZO!DnQSO1G1ZOOQO,5<m,5<mOOQO-E:P-E:POOQP1G1b1G1bO!DxQSO'#GqO!E]QQO'#F^O!EbQQO'#F^O!EgQQO,5;wOOQO,5;w,5;wO!ElQSO1G/qOOQO1G/q1G/qO!EyQSO'#DoO!FZQQO'#DoO!FfQQO'#DnOOQO,5<c,5<cO!FkQQO1G2uOOQO-E9u-E9uOOQO,5<b,5<bO!FxQQO1G2tOOQO-E9t-E9tOOQP<<IP<<IPOOQP<<IT<<ITOOQP<<IR<<IRO!GSQSO<<ISOOQP<<IS<<ISO4cQQO<<ISO!GaQSO<<ISOOQP7+%l7+%lO!GkQQO7+%lOOQP7+%p7+%pO!GpQQO7+%pO!GuQQO7+%pOOQO1G/W1G/WOOQO,5<^,5<^O!G}QQO1G2nOOQO-E9p-E9pOOQP<<Jv<<JvO.hQQO'#F{O!@YQQO,5;XOOQO,5;X,5;XO!HUQQO,5=jO!H^QQO,5=jOOQO1G0r1G0rOOQP<<Ju<<JuOOQP,5<`,5<`OOQP-E9r-E9rOOQO,5<[,5<[OOQO-E9n-E9nO!HfQRO1G/OOOQP1G/O1G/OOOQP<<Ht<<HtOOQP7+&X7+&XO!HqQQO'#DeOOQP7+&c7+&cOOQP<<JR<<JRO!HxQRO<<JRO!ITQQO<<J[O!I]QQO<<J[OOQO1G1R1G1ROOQP<<JU<<JUO4cQQO<<J[O!IbQSO7+&vOOQO7+&u7+&uO!IlQQO7+&uO4cQQO,5;xOOQO1G1c1G1cO!<]QQO,5:YP!<]QQO'#FwP?tQQO'#FvOOQPAN>nAN>nO4cQQOAN>nO!IsQSOAN>nOOQP<<IW<<IWOOQP<<I[<<I[O!I}QQO<<I[P!>nQQO'#FrOOQO,5<g,5<gOOQO-E9y-E9yOOQO1G0s1G0sOOQO,5<h,5<hO!JVQQO1G3UOOQO-E9z-E9zOOQP7+$j7+$jO!J_QQO'#GnO!B]QQOAN?mO!JjQQOAN?vO!JqQQOAN?vO!KzQSOAN?vOOQO<<Ja<<JaO!LRQSO1G1dO!L]QSO1G/tOOQO1G/t1G/tO!LjQSOG24YOOQPG24YG24YOOQPAN>vAN>vO!LtQQOAN>vP.hQQO'#F|OOQPG25XG25XO!LyQQOG25bO!MOQQO'#FPOOQPG25bG25bO!MZQQOG25bOOQPLD)tLD)tOOQPG24bG24bO!JqQQOLD*|O!9OQQO'#GQO!McQQO,5;kOOQP,5;k,5;kO?tQQO'#FQO!MnQQO'#FQO!MsQQOLD*|OOQP!$'Nh!$'NhOOQO,5<l,5<lOOQO-E:O-E:OOOQP1G1V1G1VO!MzQQO,5;lOOQO,5;l,5;lO!NPQQO!$'NhOOQO1G1W1G1WO!JqQQO!)9DSOOQP!.K9n!.K9nO# {QTO'#CqO#!`QTO'#CqO##}QSO'#CqO#$XQSO'#CqO#&]QSO'#CqO#&gQQO'#FyO#&tQQO'#FyO#'OQQO,5=]O#'ZQQO,5=]O#'cQQO,5:pO!7`QQO,5:pOF|QQO,5:pO#'cQQO,5:pO!7`QQO,5:pOF|QQO,5:pO#'cQQO,5:pO!7`QQO,5:pOF|QQO,5:pO#'cQQO,5:pO!7`QQO,5:pOF|QQO,5:pO#'cQQO,5:pO!7`QQO,5:pOF|QQO,5:pO!7`QQO,5:wO!7`QQO,5:zO!7`QQO,5:}O#(yQSO'#CbO#)}QSO'#CbO#*bQSO'#GqO#*rQSO'#GqO#+PQRO'#GgO#+yQSO,5<eO#,ZQSO,5<eO#,hQSO1G0[O#-rQTO1G0[O#-yQSO1G0[O#.TQSO1G0[O#0{QTO1G0[O#1SQSO1G0[O#2eQSO1G0[O#2lQTO1G0[O#2sQSO1G0[O#4XQSO1G0[O#4`QTO1G0[O#4jQSO1G0[O#4wQSO1G0cO#5dQTO'#CqO#5kQTO'#CqO#6bQSO'#GqO#'cQQO'#EPO!7`QQO'#EPOF|QQO'#EPO#8]QQO'#EPO#8gQQO'#EPO#8qQQO'#EPO#8{QQO'#E`O#9TQQO'#EcO@kQQO'#C}O?tQQO,5:RO#9YQQO,59vO#:iQQO,59vO?tQQO,59vO?tQQO1G/lO?tQQO1G/mO?tQQO7+%YO?tQQO'#C{O#:pQQO'#DgO#9YQQO'#D[O#:wQQO'#D[O#:|QSO,5:QO#;WQQO,5:RO#;]QQO1G/nO?tQQO,5:SO#;bQQO'#Dh",
+  stateData: "#;m~O$yOSPOS$zPQ~OVvOX{O[oO^YOaoOdoOh!POjcOr|Ow}O!P!OO!QnO!WaO!]!QO!phO!qhO#Y!RO#^!SO#d!TO#j!UO#m!VO#v!WO#{!XO#}!YO$S!ZO$U![O$V![O$W!]O$Y!^O$[!_O%OQO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO$v%QP~OTzO~P]O$z!`O~OVeXZeX^eX^!TXj!TXnUXneX!QeX!WeX!W!TX!|eX#ReX#TeX#UeX#WUX$weX%YeX%`eX%feX%geX%ieX%jeX%keX%leX%meX%neX%oeX%peX%qeX~O!a#hX~P$XOV!bO$w!bO~O[!wX^pX^!wXa!wXd!wXhpXh!wXrpXr!wXwpXw!wX!PpX!P!wX!QpX!Q!wX!WpX!W!wX!]pX!]!wX!p!wX!q!wX%OpX%O!wX%U!wX%V!wX%YpX%Y!wX%f!wX%g!wX%h!wX%i!wX%j!wX~O^!hOh!POr!jOw}O!P!OO!Q!kO!WaO!]!QO%O!eO%Y!fO~On!lO#W%]XV%]X^%]Xh%]Xr%]Xw%]X!P%]X!Q%]X!W%]X!]%]X#T%]X$w%]X%O%]X%Y%]Xu%]X~O[oO^YOaoOdoOh!POr!pOw}O!P!OO!WaO!]!QO!phO!qhO%O+wO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~O!Q-OO~P*aOj!qO^%XX]%XXn%XX!V%XX~O!W!tOV%TXZ%TX^%TXn%TX!Q%TX!W%TX!|%TX#R%TX#T%TX#U%TX$w%TX%Y%TX%`%TX%f%TX%g%TX%i%TX%j%TX%k%TX%l%TX%m%TX%n%TX%o%TX%p%TX%q%TX]%TX!V%TXj%TXi%TX!a%TXu%TX~OZ!sO~P,^O%O!eO~O!W!tO^%WXj%WX]%WXn%WX!V%WXu%WXV%WX$w%WX%`%WX#T%WX[%WX!a%WX~Ou!{O!QnO!V!zO~P*aOV!}O[oO^YOaoOdoOh!POjcOr!pOw}O!P!OO!QnO!WaO!]!QO!phO!qhO#Y!RO#^!SO#d!TO#j!UO#m!VO#v!WO#{!XO#}!YO$S!ZO$U![O$V![O$W!]O$Y!^O$[!_O%OQO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlOi%dP~O^#QO~OZ#RO^#VOn#TO!Q#cO!W#SO#R#dO%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YO%p#[O%q#]OV`X#T%eX#U%eX$w`X~O!|#`O~P2gO^#VO~O^#eO~O!QnO~P*aO[oO^YOaoOdoOh!POr!pOw}O!QnO!WaO!]!QO!phO!qhO%O+wO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~O!P#hO~P4jO#T#iO#U#iO~O#W#jO~O!a#kO~OVvO[oO^YOaoOdoOh!POjcOr|Ow}O!P!OO!QnO!WaO!]!QO!phO!qhO#Y!RO#^!SO#d!TO#j!UO#m!VO#v!WO#{!XO#}!YO$S!ZO$U![O$V![O$W!]O$Y!^O$[!_O%OQO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~O$v%QX~P6hO%O#oO~OZ#rO[#qO^#sO%O#oO~O^#uO%O#oO~Oj#yO~O^!hOh!POr!jOw}O!P!OO!Q#|O!WaO!]!QO%O!eO%Y!fO~Oj#}O~O!W$PO~O^$RO%O#oO~O^$UO%O#oO~O^$XO%O#oO~O[oO^YOaoOdoOh!POr!pOw}O!P!OO!Q-PO!WaO!]!QO!phO!qhO%O$ZO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~Oj$`O~P;_OV$fOjcO~P;_Oj$kO~O!QnOV$RX$w$RX~P*aO%O$oOV$TX$w$TX~O%O$oO~O${$rO$|$rO$}$tO~OZeX^!TX!W!TXj!TXn!TXh!TXr!TXw!TX{!TX!P!TX!Q!TX!]!TX%O!TX%Y!TX~O]!TX!V!TXu!TX#T!TXV!TX$w!TX%`!TX[!TX!a!TX~P>VO^!hOh!POr-TOw}O!P-_O!Q-`O!W-^O!]-eO%O!eO%Y!fO~OZ!sO~O^#uO~O!P$xO~On!lO#W%]aV%]a^%]ah%]ar%]aw%]a!P%]a!Q%]a!W%]a!]%]a#T%]a$w%]a%O%]a%Y%]au%]a~O]${O^#QO~OZ#RO^#VO!W#SO%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YO%p#[O%q#]O~O]$|O!|,WO~PBROj!qOn%QO!QnOi%cP~P*aO!V%WO!|#`O~PBRO!V%YO~OV!}O[oO^YOaoOdoOh!POjcOr!pOw}O!P!OO!QnO!WaO!]!QO!phO!qhO#Y!RO#^!SO#d!TO#j!UO#m!VO#v!WO#{!XO#}!YO$S!ZO$U![O$V![O$W!]O$Y!^O$[!_O%OQO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~Oi%dX#p%dX#q%dX~PDQOi%]O~O[oO^YOaoOdoOh!POr!pOw}O!P!OO!Q-QO!WaO!]!QO!phO!qhO%O+{O%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~O^%aO%O%_O~O!QnO!a%cO~P*aO!QnOn$mX#T$mX#U$mXV$mX$w$mX!a$mX~P*aOn#TO#T%ea#U%eaV%ea$w%ea!a%ea~O]%fO~PF|OV#ga$w#ga~PDTO[%sO~OZ#rO[#qO]%vO%O#oO~O^!hOh!POn%zOr-TOu%xOw}O!P-_O!Q-`O!W-^O!]-eO%O,dO%Y!fO]%[P~O^&OOh!POr!jOw}O!P!OO!Q!kO!WaO!]!QO%Y!fO^%ZXj%ZX~O%O%}O~PKfOjcO^qa]qanqa!Vqa~O^#uO!W&SO~O^!hOh!POr-TOw}O{&WO!P-_O!Q-`O!W-^O!]-eO%O,xO%Y!fO~Oi&^O~PL{O^!hOh!POr!jOw}O!Q!kO!WaO!]!QO%O!eO%Y!fO~O!P#hO~PMwOi&eO%O,yO%Y!fO~O#T&gOV#ZX$w#ZX~P?tO]&kO%O#oO~O^!hOh!POr-TOw}O!P-_O!Q-`O!]-eO%O!eO%Y!fO~O!W&lO#T&mO~P! _O]&qO%O#oO~O#T&sOV#eX$w#eX~P?tO]&vO%O#oO~OjeX~P$XOjcO!|,XO~P2gOn!lO#W&yO#W%]X~O^#VOn#TO!Q#cO!W#SO!|,XO#R#dO%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YO%p#[O%q#]OV`X#T%eX#U%eX~OZ&zOj$`O$w`X~P!#cOi'OO#p'PO#q'QO~OZ#ROjcO~P!#cO#T'TO#U#iO~O#W'UO~OV'WO!QnO~P*aOV'XO~OjcO~O!|#`OV#za$w#za~PBROi'[O#p']O#q'^O~On#TO!|#`OV%eX$w%eX!a%eX~PBRO!|#`OV$Za$w$Za~PBRO${$rO$|$rO$}'`O~O]${O~O%O!eO]%ZXn%ZX!V%ZX~PKfO!|#`Oi!_Xn!_X!a!`X~PBROi!_Xn!_X!a!`X~O!a'aO~On'bOi%cX~Oi'dO~On'eO!V%bX!a%bX~O!V'gO~O]'jOn'kO!|,YO~PBROn'nO!V'mO!a'oO!|#`O~PBRO!QnO!V'qO!a'rO~P*aO!|#`On$ma#T$ma#U$maV$ma$w$ma!a$ma~PBRO]'sOu'tO~O%Y#XO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YOV!xiZ!xi^!xin!xi!Q!xi!W!xi!|!xi#R!xi#T!xi#U!xi$w!xi%`!xi%f!xi%g!xi%i!xi%p!xi%q!xi~O!V!xii!xi!a!xi~P!+YO%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YOV!xiZ!xi^!xin!xi!Q!xi!W!xi#R!xi#T!xi#U!xi$w!xi%p!xi%q!xi!V!xii!xi!a!xi~O!|!xi~P!-TO!|#`O~P!-TO%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YO%p#[OV!xiZ!xi^!xin!xi!Q!xi!W!xi#R!xi#T!xi#U!xi$w!xi%q!xi~O!|#`O!V!xii!xi!a!xi~P!/VO!|#`OV#Pi$w#Pi!a#Pi~PBRO]'uOn'wOu'vO~OZ#rO[#qO]'zO%O#oO~Ou'|O~P?tOn'}O]%[X~O](PO~OZeX^mX^!TXj!TX!W!TX~OjcOV$]i$w$]i~O%`(ZOV%^X$w%^Xn%^X!V%^X~Oi(`O~PL{O[(aO!W!tOVlX$wlX~On(bO~P?tO[(aOVlX$wlX~Oi(hO%O,yO%Y!fO~O!V(iO~O#T(kO~O](nO%O#oO~O[oO^YOaoOdoOh!POr!pOu-bOw}O!P!OO!QnO!V-UO!WaO!]!QO!phO!qhO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~O%O+zO~P!4vO](sO%O#oO~O#T(tOV#ea$w#ea~O](xO%O#oO~O#k(yOV#ii$w#ii~O[oO^YOaoOdoOh!POr!pOw}O!P!OO!Q-PO!WaO!]!QO!phO!qhO%O+xO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~O^(|O%O%_O~O#p%dP#q%dP~P/uOi)PO#p'PO#q'QO~O!a)RO~O!QnO#y)VO~P*aOV)WO!|#`O~PBROj#wa~P;_OV)WO!QnO~P*aOi)]O#p']O#q'^O~O[oO^YOaoOdoOh!POr!pOw}O!P!OO!QnO!WaO!]!QO!phO!qhO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~O%O,eO~P!:lO!a)bO~Oj!qO!QnO~P*aOj!qO!QnOi%ca~P*aOn)iOi%ca~O!V%ba!a%ba~P?tOn)lO!V%ba!a%ba~O])nO~O])oO~O!V)pO~O!QnO!V)rO!a)sO~P*aO!V)rO!a)sO!|#`O~PBRO])uOn)vO~O])wOn)xO~O^!hOh!POr-TOu%xOw}O!P-_O!Q-`O!W-^O!]-eO%O,dO%Y!fO~O]%[a~P!>nOn)|O]%[a~O]${O]tXntX~OjcOV$^q$w$^q~On*PO{&WO~P?tOn*SO!V%rX~O!V*UO~OjcOV$]q$w$]q~O%`(ZOV|a$w|an|a!V|a~O[*]OVla$wla~O[*]O!W!tOVla$wla~On*PO{&WO!W*`O^%WXj%WX~P! _OjcO#j!UO~OjcO!|,XO~PBROZ*dO^#VO!W#SO%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YO%p#[O%q#]O~O!|#`O~P!BoO#^*eO~P?tO!a*fO~Oj$`O!|,XO~P!BoO#W*hO~Oj#wi~P;_OV*kO!|#`O~PBROn#TO!Q#cO!|#`O!a$QX#T%eX~PBRO#T*lO~O#W*lO~O!a*mO~O!|#`Oi!_in!_i~PBRO!|#`Oi!bXn!bX!a!cX~PBROi!bXn!bX!a!cX~O!a*nO~Oj!qO!QnOi%ci~P*aO!V%bi!a%bi~P?tO!V*qO!a*rO!|#`O~PBRO!V*qO!|#`O~PBRO]*tO~O]*uO~O]*uOu*vO~O]%[i~P!>nO%O!eO!V%ra~On*|O!V%ra~O[+OOVli$wli~O%O+yO~P!4vO#k+QOV#iy$w#iy~O^+RO%O%_O~O]+SO~O!|,XOj#xq~PBROj#wq~P;_O!V+ZO!|#`O~PBRO]+[On+]O~O%O!eO!V%ri~O^#QOn'eO!V%bX~O#^+`O~P?tOj+aO~O^#VO!W#SO!|#`O%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YO%p#[O%q#]O~OZ+cO~P!JvO!|#`O!a$Qi~PBRO!|#`Oi!bin!bi~PBRO!V+dO!|#`O~PBRO]+eO~O]+fO~Oi+iO#p+jO#q+kO~O^+lO%O%_O~Oi+pO#p+jO#q+kO~O!a+rO~O#^+sO~P?tO!a+tO~O]+uO~OZeX^eX^!TXj!TX!WeX!W!TX!|eX%YeX%`eX%feX%geX%ieX%jeX%keX%leX%meX%neX%oeX%peX%qeXVeXneX!QeX#ReX#TeX#UeX$weX~O]eX]!TX!VeXieX!aeX~P!NUOjeX~P!NUOZeX^eX^!TXj!TX!WeX!W!TX!|eX%YeX%`eX%feX%geX%ieX%jeX%keX%leX%meX%neX%oeX%peX%qeXn!TX!VeX~O]eX!V!TX~P#!gOh!TXr!TXw!TX{!TX!P!TX!Q!TX!]!TX%O!TX%Y!TX~P#!gOZeX^eX^!TXj!TXneX!WeX!W!TX!|eX%YeX%`eX%feX%geX%ieX%jeX%keX%leX%meX%neX%oeX%peX%qeX~O]eXueX~P#$xO]$mXn$mXu$mX~PF|Oj$mXn$mX~P!7`On+|O]%eau%ea~On+}Oj%ea~O[oO^YOaoOdoOh!POr!pOw}O!P!OO!Q-OO!WaO!]!QO!phO!qhO%O+yO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~OZeX]!TX^UXhUXnUXn!TXrUXuUXwUX!PUX!QUX!WUX!W!TX!]UX%OUX%YUX~OnUX!QeX!aeX#TeX#WUX~P#$xOn+|O!|,YO]%eXu%eX~PBROn+}O!|,XOj%eX~PBRO^&OOV%ZXj%ZX$w%ZX]%ZXn%ZX!V%ZXu%ZX%`%ZX#T%ZX[%ZX!a%ZX~P?wO!|,YO]$man$mau$ma~PBRO!|,XOj$man$ma~PBRO%Y#XO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YOZ!xi]!xi^!xi!W!xi!|!xi%`!xi%f!xi%g!xi%i!xi%p!xi%q!xi~Oj!xi~P!+YOn!xiu!xi~P#,hO%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YOZ!xi]!xi^!xi!W!xi!|!xi%p!xi%q!xi~O%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YOV!xiZ!xi^!xij!xin!xi!Q!xi!W!xi#R!xi#T!xi#U!xi$w!xi%p!xi%q!xi~O!|!xi~P#/_On!xiu!xi~P#.TO%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YOZ!xi]!xi^!xi!W!xi%p!xi%q!xi~O!|,WO~P#1^O!|,XO~P#/_O!|,YOn!xiu!xi~P#1^O%Y#XO%`#ZO%fiO%giO%i#ZO%j#YO%k#XO%l#XO%m#YO%n#YO%o#YO%p#[OZ!xi]!xi^!xi!W!xi%q!xi~O!|,WO~P#3QO!|,XOj!xi~P!/VO!|,YOn!xiu!xi~P#3QO!|,XOj#Pi~PBROV!TXZeX^mX!W!TX$w!TX~O%`!TX~P#5RO[!TXhmXnmXrmXwmX!PmX!QmX!WmX!]mX%OmX%YmX~P#5ROn#TO!Q,aO!|,XO#R#dOj`X#T%eX#U%eX~PBRO[oO^YOaoOdoOh!POr!pOw}O!P#hO!WaO!]!QO!phO!qhO%UTO%VUO%YVO%fiO%giO%hjO%ikO%jlO~O!Q-OO%O+yO~P#6{O!Q-PO%O+xO~P#6{O!Q-QO%O+{O~P#6{O#T,bO#U,bO~O#W,cO~O^!hOh!POr-TOw}O!P-_O!Q-WO!W-^O!]-eO%O!eO%Y!fO~O^!hOh!POr-TOw}O!Q-`O!W-^O!]-eO%O!eO%Y!fO~O!P-VO~P#9zO%O+wO~P!4vO!P-XO~O!V-YO!|#`O~PBRO!V-ZO~O!V-[O~O!W-dO~OP%ka%Oa~",
+  goto: "!FW%sPP%tP%wP%zP'SP'XPPPP'`'cP'u'uP)w'u-_PPP0j0m0qP1V4b1VP7s8WP1VP8a8d8hP8p8w1VPP1V8{<`?vPPCY-_-_-_PCdCuCxPC{DQ'u'uDV'uES'u'u'u'uGUIW'uPPJR'uJUMjMjMj'u! r! r!#SP!$`!%d!&d'cP'cPP'cP!&yP!'V!'^!&yP!'a!'h!'n!'w!&yP!'z!(R!&y!(U!(fPP!&yP!(x!)UPP!&y!)Y!)c!&yP!)g!)gP!&yP!&yP!)j!)m!&v!&yP!&yPPP!&yP!&yP!)q!)q!)w!)}!*U!*[!*d!*j!*p!*w!*}!+T!+Z!.q!.x!/O!/X!/m!/s!/z!0Q!0W!0^!0d!0jPPPPPPPPP!0p!1f!1k!1{!2kPP!7P!:^P!>u!?Z!?_!@Z!@fP!@p!D_!Df!Di!DuPPPPPPPPPPPP!FSR!aPRyO!WXOScw!R!T!U!W#O#k#n#u$R$X&O&j&u&|'W'Y']'})W)|*k*w+gQ#pzU#r{#s%uQ#x|U$T!S$U&pQ$^!VQ$y!lR)U'RVROS#nQ#t{T%t#s%uR#t{qrOScw!U!V!W#O#k#n&|'W'Y)W*k+g%PoOSYacmnw!U!V!W!X!Z!_!q#O#Q#S#T#V#^#_#`#a#b#c#i#j#k#n$f%c&g&l&s&x&y&|'P'R'T'U'W'X'Y']'a'b'o'r'w(k(t)V)W)i)s*`*h*k*l*n*o*r+g+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,{,|,}-O-P-Q-^%O]OSYacmnw!U!V!W!X!Z!_!q#O#Q#S#T#V#^#_#`#a#b#c#i#j#k#n$f%c&g&l&s&x&y&|'P'R'T'U'W'X'Y']'a'b'o'r'w(k(t)V)W)i)s*`*h*k*l*n*o*r+g+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,{,|,}-O-P-Q-^#u!iW^!O!h!t!z#e#h#u#v#y#|#}$P$Q$T$W$v$x%W%Y%a%x%y&O&S&W&]&`&b&d&m'e'|'}(S([(c(i(o(|)l)|*P*Q*S*p*w*|+R+^+j+l,h-U-V-W-X-Y-Z-[-]-_-d'cbOSWYacmnw!O!U!V!W!X!Z!_!h!q!t!z#O#Q#S#T#V#^#_#`#a#b#c#e#h#i#j#k#n#u#v#y#|$P$Q$T$W$f$v$x%W%Y%a%c%x%y&O&W&]&`&g&l&m&s&x&y&|'P'R'T'U'W'X'Y']'a'b'e'o'r'w'|'}(S([(c(i(k(o(t(|)V)W)i)l)s)|*Q*`*h*k*l*n*o*p*r*w+R+g+j+l+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,h,{,|,}-O-P-Q-U-V-W-X-Y-Z-[-]-^-_-dR$O!PT&c#}&dW%`#R&z*d+cQ&Q#vS&V#y&]S&`#}&dR*Y(b'cZOSWYacmnw!O!U!V!W!X!Z!_!h!q!t!z#O#Q#S#T#V#^#_#`#a#b#c#e#h#i#j#k#n#u#v#y#|$P$Q$T$W$f$v$x%W%Y%a%c%x%y&O&W&]&`&g&l&m&s&x&y&|'P'R'T'U'W'X'Y']'a'b'e'o'r'w'|'}(S([(c(i(k(o(t(|)V)W)i)l)s)|*Q*`*h*k*l*n*o*p*r*w+R+g+j+l+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,h,{,|,}-O-P-Q-U-V-W-X-Y-Z-[-]-^-_-d%fWOSWYacmnw!O!U!V!W!X!Z!_!q!z#O#Q#S#T#V#^#_#`#a#b#c#h#i#j#k#n#v#|$f$v$x%W%Y%c&g&l&s&x&y&|'P'R'T'U'W'X'Y']'a'b'o'r'w(i(k(t)V)W)i)s*`*h*k*l*n*o*r+g+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,{,|,}-O-P-Q-^S&b#}&d!{-]!h!t#e#u#y$P$Q$T$W%a%x%y&O&W&]&`&m'e'|'}(S([(c(o(|)l)|*Q*p*w+R+j+l,h-U-V-W-X-Y-Z-[-]-_-dQ#v|S$v!j!pU&P#v$v,hZ,h#x&Q&U&V-TS%{#u&OV){'})|*wR#z}T&[#y&]]&X#y&](S([(o*QZ&Z#y&](S(o*QT([&Y(]'s_OSWYacmnw!O!U!V!W!X!Z!_!h!q!t!z#O#Q#S#T#V#^#_#`#a#b#c#e#h#i#j#k#n#u#v#y#|#}$P$Q$T$W$f$v$x%W%Y%a%c%x%y&O&S&W&]&`&b&d&g&l&m&s&x&y&|'P'R'T'U'W'X'Y']'a'b'e'o'r'w'|'}(S([(c(i(k(o(t(|)V)W)i)l)s)|*P*Q*S*`*h*k*l*n*o*p*r*w*|+R+^+g+j+l+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,h,{,|,}-O-P-Q-U-V-W-X-Y-Z-[-]-^-_-d'r_OSWYacmnw!O!U!V!W!X!Z!_!h!q!t!z#O#Q#S#T#V#^#_#`#a#b#c#e#h#i#j#k#n#u#v#y#|#}$P$Q$T$W$f$v$x%W%Y%a%c%x%y&O&S&W&]&`&b&d&g&l&m&s&x&y&|'P'R'T'U'W'X'Y']'a'b'e'o'r'w'|'}(S([(c(i(k(o(t(|)V)W)i)l)s)|*P*Q*S*`*h*k*l*n*o*p*r*w*|+R+^+g+j+l+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,h,{,|,}-O-P-Q-U-V-W-X-Y-Z-[-]-^-_-dR!w^'bbOSWYacmnw!O!U!V!W!X!Z!_!h!q!t!z#O#Q#S#T#V#^#_#`#a#b#c#e#h#i#j#k#n#u#v#y#|$P$Q$T$W$f$v$x%W%Y%a%c%x%y&O&W&]&`&g&l&m&s&x&y&|'P'R'T'U'W'X'Y']'a'b'e'o'r'w'|'}(S([(c(i(k(o(t(|)V)W)i)l)s)|*Q*`*h*k*l*n*o*p*r*w+R+g+j+l+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,h,{,|,}-O-P-Q-U-V-W-X-Y-Z-[-]-^-_-dS&a#}&dR(d&bS!u]fX!x`&_(e(oQ!r[Q%O!qQ)d'aU)f'b)i*oR+X*nR%R!qR%P!qV)h'b)i*oV)g'b)i*odtOScw#O#k#n&|'Y+gQ$h!WQ&R#wQ&w$[S'S$c$iQ(V&TQ*O(RQ*V(WQ*b(yQ*c(zR+_+Q%PfOSYacmnw!U!V!W!X!Z!_!q#O#Q#S#T#V#^#_#`#a#b#c#i#j#k#n$f%c&g&l&s&x&y&|'P'R'T'U'W'X'Y']'a'b'o'r'w(k(t)V)W)i)s*`*h*k*l*n*o*r+g+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,{,|,}-O-P-Q-^%PgOSYacmnw!U!V!W!X!Z!_!q#O#Q#S#T#V#^#_#`#a#b#c#i#j#k#n$f%c&g&l&s&x&y&|'P'R'T'U'W'X'Y']'a'b'o'r'w(k(t)V)W)i)s*`*h*k*l*n*o*r+g+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,{,|,}-O-P-Q-^!q#Weg!o!y$[$_$c$j$m$q$}%^%b%d%m'V'p(z({)S)Y)^)c)e)q)t*i*s+T+V+W+Y,f,g,i,j,w,z-aR#fh#^mOSacmnw!X!Z!_!q#O#S#T#^#_#`#a#b#c#i#j#k#n$f%c&g&l&s&y&|'P'T'U'X'Y']'a'b'o'r(k(t)i)s*`*h*l*n*o*r+g-^!W#_e!y$j$m$q$}%b%d%j%k%l%m'V'p({)Y)^)c)e)q)t*s+T+V+W+Y-aW,T!o,n,q,tj,U$[$_$c(z)S*i,g,j,o,r,u,w,z[,V%^,f,i,p,s,v`,{Y,Q,T,W,Z,^,{-Ox,|!U!V!W&x'R'W)V)W*k+},R,U,X,[,_,a,b,c,|-Pg,}#Q#V'w+|,S,V,Y,],`,}-Q#^mOSacmnw!X!Z!_!q#O#S#T#^#_#`#a#b#c#i#j#k#n$f%c&g&l&s&y&|'P'T'U'X'Y']'a'b'o'r(k(t)i)s*`*h*l*n*o*r+g-^`,{Y,Q,T,W,Z,^,{-Ox,|!U!V!W&x'R'W)V)W*k+},R,U,X,[,_,a,b,c,|-Pg,}#Q#V'w+|,S,V,Y,],`,}-Q!Y#^e!y$j$m$q$}%b%d%i%j%k%l%m'V'p({)Y)^)c)e)q)t*s+T+V+W+Y-aY,Q!o,k,n,q,tl,R$[$_$c(z)S*i,g,j,l,o,r,u,w,z_,S%^,f,i,m,p,s,v!W#_e!y$j$m$q$}%b%d%j%k%l%m'V'p({)Y)^)c)e)q)t*s+T+V+W+Y-aW,T!o,n,q,tj,U$[$_$c(z)S*i,g,j,o,r,u,w,z],V%^,f,i,p,s,v!S#ae!y$j$m$q$}%b%d%l%m'V'p({)Y)^)c)e)q)t*s+T+V+W+Y-aS,Z!o,tf,[$[$_$c(z)S*i,g,j,u,w,zX,]%^,f,i,v!Q#be!y$j$m$q$}%b%d%m'V'p({)Y)^)c)e)q)t*s+T+V+W+Y-aQ,^!od,_$[$_$c(z)S*i,g,j,w,zV,`%^,f,iprOScw!U!V!W#O#k#n&|'W'Y)W*k+gR)a']etOScw#O#k#n&|'Y+gQ$S!RT&i$R&jR$S!RQ$V!ST&o$U&pQ&U#xR&m$TS(T&S&lV*{*S*|+^R$V!SQ$Y!TT&t$X&uR$Y!TdsOScw#O#k#n&|'Y+gT$p![!]dtOScw#O#k#n&|'Y+gQ*b(yR+_+QQ$a!VQ&{$_Q)T'RR*g)ST&|$`&}Q+b+SQ+m+fR+v+uT+g+a+hR$i!WR$l!YT'Y$k'ZXuOSw#nQ$s!`R'_$sSSO#nR!dSQ%u#sR'y%uUwOS#nR#mwQ&d#}R(g&dQ(c&`R*Z(cS!mX$^R$z!mQ(O%{R)}(OQ&]#yR(_&]Q(]&YR*X(]'r^OSWYacmnw!O!U!V!W!X!Z!_!h!q!t!z#O#Q#S#T#V#^#_#`#a#b#c#e#h#i#j#k#n#u#v#y#|#}$P$Q$T$W$f$v$x%W%Y%a%c%x%y&O&S&W&]&`&b&d&g&l&m&s&x&y&|'P'R'T'U'W'X'Y']'a'b'e'o'r'w'|'}(S([(c(i(k(o(t(|)V)W)i)l)s)|*P*Q*S*`*h*k*l*n*o*p*r*w*|+R+^+g+j+l+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,h,{,|,}-O-P-Q-U-V-W-X-Y-Z-[-]-^-_-dR!v^S'f%T+PR)m'fQ'c%RR)j'cW#Oc&|'Y+gR%[#O^#Ue$[$_$c$m)^,zU%e#U,O,PQ,O,fR,P,gQ&j$RR(m&jS*Q(S(oR*y*QQ*T(TR*}*TQ&p$UR(r&pQ&u$XR(w&uQ&}$`R)O&}Q+h+aR+o+hQ'Z$kR)['ZQ!cRQ#luQ#nyQ%Z!|Q&x$]Q'R$bQ'x%tQ(^&[Q(f&cQ(l&iQ(q&oR(v&tVxOS#nWuOSw#nY!|c#O&|'Y+gR%r#kdtOScw#O#k#n&|'Y+gQ$]!UQ$b!VQ$g!WQ)X'WQ*j)WR+U*kdeOScw#O#k#n&|'Y+gQ!oYQ!ya`#gmn,{,|,}-O-P-QQ$[!UQ$_!VQ$c!WQ$j!Xd$m!Z#i#j&g&s'P'T'U(k(tQ$q!_Q$}!qQ%^#QQ%b#SQ%d#TW%h#^,Q,R,SQ%i#_Q%j#`Q%k#aQ%l#bQ%m#cQ'V$fQ'p%cQ(z&xQ({&yQ)S'RQ)Y'XQ)^']Q)c'aU)e'b)i*oQ)q'oQ)t'rQ*i)VQ*s)sQ+T*hQ+V*lQ+W*nQ+Y*rS,f#V'wS,g,b,cQ,i+|Q,j+}Q,k,TQ,l,UQ,m,VQ,n,WQ,o,XQ,p,YQ,q,ZQ,r,[Q,s,]Q,t,^Q,u,_Q,v,`Q,w,aU,z'W)W*kV-a&l*`-^#bZW!O!h!t!z#e#h#u#v#y#|$P$Q$T$W$v$x%W%Y%a%x%y&O&W&]&`&m'e'|'}(S([(c(i(o(|)l)|*Q*p*w+R+j+l,h-U-V-W-X-Y-Z-[-]-_-d%P[OSYacmnw!U!V!W!X!Z!_!q#O#Q#S#T#V#^#_#`#a#b#c#i#j#k#n$f%c&g&l&s&x&y&|'P'R'T'U'W'X'Y']'a'b'o'r'w(k(t)V)W)i)s*`*h*k*l*n*o*r+g+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,{,|,}-O-P-Q-^$zdOSacmnw!U!V!W!X!Z!_!q#O#Q#S#T#V#^#_#`#a#b#c#i#j#k#n$f%c&g&l&s&x&y&|'P'R'T'U'W'X'Y']'a'b'o'r'w(k(t)V)W)i)s*h*k*l*n*o*r+g+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,{,|,}-O-P-Q-^S!gW-]Q!nYS#{!O-_Q$u!hS%T!t+jS%X!z-UQ%n#e[%o#h#|$x-V-W-XW%w#u'})|*wU&P#v$v,h[&X#y&](S([(o*QQ&f$PQ&h$QQ&n$TQ&r$WS'h%W-YS'i%Y-ZW'l%a(|+R+lS'{%x%yQ(Q&OQ(Y&WQ(d&`Q(p&mU)k'e)l*pQ)z'|Q*[(cS*^(i-[Q+P*`R-c-dS#w|!pS$w!j-TQ&T#xQ(R&QQ(W&UR(X&VT%|#u&OhqOScw!U!V#O#k#n&|'Y+gU$Q!R$R&jU$W!T$X&uQ$e!WY%y#u&O'})|*wQ)`']V-S'W)W*kS&[#y&]S*R(S(oR*z*QY&Y#y&](S(o*QR*W(['``OSWYacmnw!O!U!V!W!X!Z!_!h!q!t!z#O#Q#S#T#V#^#_#`#a#b#c#e#h#i#j#k#n#u#v#y#|$P$Q$T$W$f$v$x%W%Y%a%c%x%y&O&W&]&`&g&m&s&x&y&|'P'R'T'U'W'X'Y']'a'b'e'o'r'w'|'}(S([(c(i(k(o(t(|)V)W)i)l)s)|*Q*`*h*k*l*n*o*p*r*w+R+g+j+l+|+},Q,R,S,T,U,V,W,X,Y,Z,[,],^,_,`,a,b,c,h,{,|,}-O-P-Q-U-V-W-X-Y-Z-[-]-^-_-dS&_#}&dW(S&S*S*|+^Q(e&bQ(o&lR*x*PS%U!t*`R+q+jR%S!qQ#PcQ(}&|Q)Z'YR+n+ghpOScw!U!V#O#k#n&|'Y+gQ$d!WQ$n!ZQ%g#VU%p#i'T,bU%q#j'U,cQ(j&gQ(u&sQ)Q'PQ)_']Q)y'wQ*_(kQ*a(tV-R'W)W*kT(U&S&l",
+  nodeNames: "⚠ LineComment BlockComment SourceFile PackageClause package DefName ; ImportDecl import ImportSpec . String ) ( SpecList ExprStatement Number Bool Nil Rune VariableName TypedLiteral StructType struct } { StructBody FieldDecl FieldName , PointerType * FunctionType func Parameters Parameter ... InterfaceType interface InterfaceBody MethodElem UnderlyingType ~ TypeElem LogicOp ChannelType chan <- ParenthesizedType QualifiedType TypeName ParameterizedType ] [ TypeArgs ArrayType SliceType MapType map LiteralValue Element Key : Element Key ParenthesizedExpr FunctionLiteral Block Conversion SelectorExpr IndexExpr SliceExpr TypeAssertion CallExpr ParameterizedExpr Arguments CallExpr make new Arguments UnaryExp ArithOp LogicOp BitOp DerefOp BinaryExp ArithOp BitOp BitOp CompareOp LogicOp LogicOp SendStatement IncDecStatement IncDecOp Assignment = UpdateOp VarDecl := ConstDecl const ConstSpec SpecList TypeDecl type TypeSpec TypeParams TypeParam SpecList VarDecl var VarSpec SpecList LabeledStatement LabelName IfStatement if else SwitchStatement switch SwitchBlock Case case default TypeSwitchStatement SwitchBlock Case ForStatement for ForClause RangeClause range GoStatement go SelectStatement select SelectBlock Case ReceiveStatement ReturnStatement return GotoStatement break continue goto FallthroughStatement fallthrough DeferStatement defer FunctionDecl MethodDecl",
+  maxTerm: 218,
+  context: trackTokens,
+  nodeProps: [
+    ["isolate", -3,2,12,20,""],
+    ["group", -18,12,17,18,19,20,21,22,66,67,69,70,71,72,73,74,77,81,86,"Expr",-20,16,68,93,94,96,99,101,105,111,115,117,120,126,129,134,136,141,143,147,149,"Statement",-12,23,31,33,38,46,49,50,51,52,56,57,58,"Type"],
+    ["openedBy", 13,"(",25,"{",53,"["],
+    ["closedBy", 14,")",26,"}",54,"]"]
+  ],
+  propSources: [goHighlighting],
+  skippedNodes: [0,1,2,153],
+  repeatNodeCount: 23,
+  tokenData: ":b~RvXY#iYZ#i]^#ipq#iqr#zrs$Xuv&Pvw&^wx&yxy(qyz(vz{({{|)T|})e}!O)j!O!P)u!P!Q+}!Q!R,y!R![-t![!]2^!]!^2k!^!_2p!_!`3]!`!a3e!c!}3x!}#O4j#P#Q4o#Q#R4t#R#S4|#S#T9X#T#o3x#o#p9q#p#q9v#q#r:W#r#s:]$g;'S3x;'S;=`4d<%lO3x~#nS$y~XY#iYZ#i]^#ipq#iU$PP%hQ!_!`$SS$XO!|S~$^W[~OY$XZr$Xrs$vs#O$X#O#P${#P;'S$X;'S;=`%y<%lO$X~${O[~~%ORO;'S$X;'S;=`%X;=`O$X~%^X[~OY$XZr$Xrs$vs#O$X#O#P${#P;'S$X;'S;=`%y;=`<%l$X<%lO$X~%|P;=`<%l$X~&UP%l~!_!`&X~&^O#U~~&cR%j~vw&l!_!`&X#Q#R&q~&qO%p~~&vP%o~!_!`&X~'OWd~OY&yZw&ywx'hx#O&y#O#P'm#P;'S&y;'S;=`(k<%lO&y~'mOd~~'pRO;'S&y;'S;=`'y;=`O&y~(OXd~OY&yZw&ywx'hx#O&y#O#P'm#P;'S&y;'S;=`(k;=`<%l&y<%lO&y~(nP;=`<%l&y~(vO^~~({O]~~)QP%Y~!_!`&X~)YQ%f~{|)`!_!`&X~)eO#R~~)jOn~~)oQ%g~}!O)`!_!`&X~)zRZS!O!P*T!Q![*`#R#S+w~*WP!O!P*Z~*`Ou~Q*eTaQ!Q![*`!g!h*t#R#S+w#X#Y*t#]#^+rQ*wS{|+T}!O+T!Q![+^#R#S+lQ+WQ!Q![+^#R#S+lQ+cRaQ!Q![+^#R#S+l#]#^+rQ+oP!Q![+^Q+wOaQQ+zP!Q![*`~,SR%k~z{,]!P!Q,b!_!`&X~,bO$z~~,gSP~OY,bZ;'S,b;'S;=`,s<%lO,b~,vP;=`<%l,bQ-O[aQ!O!P*`!Q![-t!d!e.c!g!h*t!q!r/Z!z!{/x#R#S.]#U#V.c#X#Y*t#]#^+r#c#d/Z#l#m/xQ-yUaQ!O!P*`!Q![-t!g!h*t#R#S.]#X#Y*t#]#^+rQ.`P!Q![-tQ.fR!Q!R.o!R!S.o#R#S/QQ.tSaQ!Q!R.o!R!S.o#R#S/Q#]#^+rQ/TQ!Q!R.o!R!S.oQ/^Q!Q!Y/d#R#S/rQ/iRaQ!Q!Y/d#R#S/r#]#^+rQ/uP!Q!Y/dQ/{T!O!P0[!Q![1c!c!i1c#R#S2Q#T#Z1cQ0_S!Q![0k!c!i0k#R#S1V#T#Z0kQ0pVaQ!Q![0k!c!i0k!r!s*t#R#S1V#T#Z0k#]#^+r#d#e*tQ1YR!Q![0k!c!i0k#T#Z0kQ1hWaQ!O!P0k!Q![1c!c!i1c!r!s*t#R#S2Q#T#Z1c#]#^+r#d#e*tQ2TR!Q![1c!c!i1c#T#Z1c~2cP!a~!_!`2f~2kO#W~~2pOV~~2uR!|S}!O3O!^!_3T!_!`$S~3TO!Q~~3YP%m~!_!`&X~3bP#T~!_!`$S~3jQ!|S!_!`$S!`!a3p~3uP%n~!_!`&X~3}V%O~!Q![3x!c!}3x#R#S3x#T#o3x$g;'S3x;'S;=`4d<%lO3x~4gP;=`<%l3x~4oO!W~~4tO!V~~4yP%i~!_!`&X~5RV%O~!Q![5h!c!}3x#R#S3x#T#o3x$g;'S3x;'S;=`4d<%lO3x~5o^aQ%O~!O!P*`!Q![5h!c!g3x!g!h6k!h!}3x#R#S4|#T#X3x#X#Y6k#Y#]3x#]#^8k#^#o3x$g;'S3x;'S;=`4d<%lO3x~6pX%O~{|+T}!O+T!Q![7]!c!}3x#R#S8P#T#o3x$g;'S3x;'S;=`4d<%lO3x~7dXaQ%O~!Q![7]!c!}3x#R#S8P#T#]3x#]#^8k#^#o3x$g;'S3x;'S;=`4d<%lO3x~8UV%O~!Q![7]!c!}3x#R#S3x#T#o3x$g;'S3x;'S;=`4d<%lO3x~8rVaQ%O~!Q![3x!c!}3x#R#S3x#T#o3x$g;'S3x;'S;=`4d<%lO3x~9[TO#S9X#S#T$v#T;'S9X;'S;=`9k<%lO9X~9nP;=`<%l9X~9vOj~~9{Q%`~!_!`&X#p#q:R~:WO%q~~:]Oi~~:bO{~",
+  tokenizers: [semicolon, 1, 2, new lr.LocalTokenGroup("j~RQYZXz{^~^O$|~~aP!P!Qd~iO$}~~", 25, 181)],
+  topRules: {"SourceFile":[0,3]},
+  dynamicPrecedences: {"19":1,"51":-1,"55":2,"69":-1,"108":-1},
+  specialized: [{term: 184, get: (value) => spec_identifier[value] || -1}],
+  tokenPrec: 5451
+});
+
+exports.parser = parser;
 
 
 /***/ }),

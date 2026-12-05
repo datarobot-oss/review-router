@@ -184,8 +184,7 @@ function logUnusedGoSum(path: string, reason: string): void {
 /**
  * Reads the changes of one `go.sum` between the base and the head of the pull request. The file is
  * unused when either side can't be read, other than a base that is missing, when either side isn't
- * text, or when its parse throws. The API returns an object, not text, for a symlink, a directory
- * or a submodule.
+ * text, or when its parse throws. The API returns JSON, not text, for a directory or a submodule.
  */
 async function readGoSum(
   octokit: Octokit,

@@ -748,7 +748,6 @@ describe("describeDependencyDiffs", () => {
   });
 
   it.each([
-    ["a symlink at head", { "head1:go.sum": { type: "symlink", target: "../go.sum" } }],
     ["a directory at head", { "head1:go.sum": [{ name: "go.sum", type: "file" }] }],
     ["a submodule at head", { "head1:go.sum": { type: "submodule", submodule_git_url: "x" } }],
     ["a directory at base", { "base1:go.sum": [{ name: "go.sum", type: "file" }] }],

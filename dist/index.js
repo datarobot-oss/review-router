@@ -83067,6 +83067,227 @@ function getSlackChannel(config, teamSlug) {
 
 /***/ }),
 
+/***/ 8148:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MAX_ADVISORY_QUERIES = void 0;
+exports.resetAdvisoryBreaker = resetAdvisoryBreaker;
+exports.isMalicious = isMalicious;
+exports.addAdvisories = addAdvisories;
+exports.describeAdvisories = describeAdvisories;
+const core = __importStar(__nccwpck_require__(7484));
+const format_1 = __nccwpck_require__(8730);
+const OSV_URL = "https://api.osv.dev/v1/querybatch";
+const TIMEOUT_MS = 10_000;
+/** The most bumps of one pull request that the OSV check asks about. */
+exports.MAX_ADVISORY_QUERIES = 100;
+const MAX_NAMES = 10;
+const MALICIOUS_PREFIX = "MAL-";
+const GO_ECOSYSTEM = "go_modules";
+// Dependabot ecosystems and the OSV ecosystems that hold their packages.
+const OSV_ECOSYSTEMS = new Map([
+    ["pip", "PyPI"],
+    ["uv", "PyPI"],
+    ["npm_and_yarn", "npm"],
+    ["go_modules", "Go"],
+]);
+// An OSV ID: a database prefix, then the ID within the database, such as GHSA-6757-jp84-gxfx.
+const ADVISORY_ID = /^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,100}$/;
+// The extras Dependabot puts after a Python package name, such as `[standard]` in
+// `fastapi[standard]`. OSV knows the package by the bare name only.
+const PYTHON_EXTRAS = /\[[^\]]*\]$/;
+// After this many failed requests in a row, the gate stops asking for the rest of the run, so a
+// black hole costs seconds on a sweep of many pull requests, not minutes.
+const MAX_CONSECUTIVE_FAILURES = 3;
+let consecutiveFailures = 0;
+/** Forgets earlier failures. Only tests need it: a run is one process. */
+function resetAdvisoryBreaker() {
+    consecutiveFailures = 0;
+}
+/** The name OSV knows the package by. */
+function osvName(dep) {
+    return OSV_ECOSYSTEMS.get(dep.ecosystem) === "PyPI"
+        ? dep.name.replace(PYTHON_EXTRAS, "")
+        : dep.name;
+}
+/** The version as OSV stores it. A Go module version starts with `v`, which Dependabot drops. */
+function osvVersion(dep) {
+    const { version } = dep;
+    return dep.ecosystem === GO_ECOSYSTEM && version && !version.startsWith("v")
+        ? `v${version}`
+        : version;
+}
+/** True for an OpenSSF malicious package ID, which OSV gives the `MAL-` prefix. */
+function isMalicious(id) {
+    return id.startsWith(MALICIOUS_PREFIX);
+}
+/** The advisory IDs of each result, or undefined when the body isn't a full answer. */
+function readIds(body, expected) {
+    const results = body?.results;
+    if (!Array.isArray(results) || results.length !== expected)
+        return undefined;
+    const ids = [];
+    for (const result of results) {
+        const vulns = result?.vulns ?? [];
+        if (!Array.isArray(vulns))
+            return undefined;
+        const list = vulns.map((vuln) => vuln?.id);
+        const valid = (id) => typeof id === "string" && ADVISORY_ID.test(id);
+        if (!list.every(valid))
+            return undefined;
+        ids.push(list);
+    }
+    return ids;
+}
+/**
+ * Returns copies of the dependencies with `advisories` set to the OSV advisory IDs of the new
+ * version, an empty list when OSV lists none. Asks OSV once, for at most the first 100 bumps of
+ * pip, uv, npm and Go with a new version that it may send. Sends a Go module only when
+ * `publicGoModules` names its path, and its version with the `v` prefix. A bump that isn't asked
+ * about, and every bump after a failed Go lookup or a failed request, keeps `advisories` unset. An
+ * answer with an ID that isn't an OSV ID counts as a failed request. Doesn't modify `dependencies`
+ * and never throws.
+ */
+async function addAdvisories(dependencies, options = {}) {
+    const result = dependencies.map((dep) => ({ ...dep }));
+    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES)
+        return result;
+    const supported = result.filter((dep) => dep.version && OSV_ECOSYSTEMS.has(dep.ecosystem));
+    const goPaths = supported
+        .filter((dep) => dep.ecosystem === GO_ECOSYSTEM)
+        .slice(0, exports.MAX_ADVISORY_QUERIES)
+        .map((dep) => dep.name);
+    let publicGo = new Set();
+    try {
+        if (goPaths.length > 0 && options.publicGoModules) {
+            publicGo = await options.publicGoModules(goPaths);
+        }
+    }
+    catch (error) {
+        core.info(`No OSV advisories: ${error instanceof Error ? error.message : String(error)}`);
+        return result;
+    }
+    const asked = supported
+        .filter((dep) => dep.ecosystem !== GO_ECOSYSTEM || publicGo.has(dep.name))
+        .slice(0, exports.MAX_ADVISORY_QUERIES);
+    if (asked.length === 0)
+        return result;
+    const fetchFn = options.fetchFn ?? fetch;
+    const queries = asked.map((dep) => ({
+        package: { name: osvName(dep), ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
+        version: osvVersion(dep),
+    }));
+    try {
+        const response = await fetchFn(OSV_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ queries }),
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+            // The answer must come from OSV and nowhere else.
+            redirect: "error",
+        });
+        if (!response.ok)
+            throw new Error("OSV answered with an error status.");
+        const ids = readIds(await response.json(), asked.length);
+        if (!ids)
+            throw new Error("OSV answered with an unexpected body.");
+        consecutiveFailures = 0;
+        asked.forEach((dep, index) => {
+            dep.advisories = ids[index];
+        });
+    }
+    catch (error) {
+        consecutiveFailures += 1;
+        core.info(`No OSV advisories: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return result;
+}
+/**
+ * Describes the OSV advisories of the bumps of pip, uv, npm and Go: a line for each new version
+ * that OSV lists as malicious or vulnerable, then the bumps with no advisory and the bumps not
+ * checked. Returns markdown, or undefined when no bump is of those ecosystems.
+ */
+function describeAdvisories(dependencies) {
+    const covered = dependencies.filter((dep) => OSV_ECOSYSTEMS.has(dep.ecosystem));
+    if (covered.length === 0)
+        return undefined;
+    const lines = [];
+    const clean = [];
+    const notChecked = [];
+    for (const dep of covered) {
+        const { advisories } = dep;
+        if (advisories === undefined) {
+            notChecked.push(dep.name);
+            continue;
+        }
+        if (advisories.length === 0) {
+            clean.push(dep.name);
+            continue;
+        }
+        const malicious = advisories.filter(isMalicious);
+        const vulnerabilities = advisories.filter((id) => !isMalicious(id));
+        const parts = [];
+        if (malicious.length > 0)
+            parts.push(`malicious, ${(0, format_1.listed)(malicious, MAX_NAMES)}.`);
+        if (vulnerabilities.length > 0) {
+            const label = malicious.length > 0 ? "Known vulnerabilities" : "known vulnerabilities";
+            parts.push(`${label} ${(0, format_1.listed)(vulnerabilities, MAX_NAMES)}.`);
+        }
+        lines.push(`- ${(0, format_1.code)(dep.name)} ${(0, format_1.code)(dep.version ?? "")}: ${parts.join(" ")}`);
+    }
+    const parts = lines.length > 0 ? [lines.join("\n")] : [];
+    if (clean.length > 0)
+        parts.push(`No advisory: ${(0, format_1.listed)(clean, MAX_NAMES)}.`);
+    if (notChecked.length > 0)
+        parts.push(`Not checked: ${(0, format_1.listed)(notChecked, MAX_NAMES)}.`);
+    return [
+        "## Known advisories",
+        "",
+        "From [OSV](https://osv.dev), for the new version of each bump. A malicious version waits for a person. Known vulnerabilities are report only.",
+        "",
+        parts.join("\n\n"),
+    ].join("\n");
+}
+
+
+/***/ }),
+
 /***/ 9215:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -83515,6 +83736,7 @@ exports.deriveUpdateType = deriveUpdateType;
 exports.isPrerelease = isPrerelease;
 exports.evaluateDependencies = evaluateDependencies;
 const yaml = __importStar(__nccwpck_require__(4484));
+const advisories_1 = __nccwpck_require__(8148);
 const policy_1 = __nccwpck_require__(4982);
 const METADATA_BLOCK = /(?:^|\n)---\nupdated-dependencies:[\s\S]*?\n\.\.\./;
 const UPDATE_TYPE = /^version-update:semver-(patch|minor|major)$/;
@@ -83666,6 +83888,11 @@ function effectiveType(dep, settings) {
     return type;
 }
 function evaluateOne(dep, policy) {
+    // A known malicious version waits for a person whatever the rules say.
+    const malicious = dep.advisories?.filter(advisories_1.isMalicious) ?? [];
+    if (malicious.length > 0) {
+        return { reason: `OSV lists ${dep.version} as malicious (${malicious.join(", ")})`, note: "" };
+    }
     // Rules match on the type under the defaults, so a rule can't change what it is matched on.
     const matchType = effectiveType(dep, policy.defaults);
     const matching = policy.rules
@@ -83709,12 +83936,21 @@ function evaluateOne(dep, policy) {
 }
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
- * of them pass. A rule with the action `human` beats every other rule. Otherwise the first
- * matching rule decides, and a dependency no rule matches follows the defaults.
+ * of them pass. A pull request with more dependencies than the OSV check covers fails. A new
+ * version that OSV lists as malicious fails whatever the rules say. A rule
+ * with the action `human` beats every other rule. Otherwise the first matching rule decides, and
+ * a dependency no rule matches follows the defaults.
  */
 function evaluateDependencies(dependencies, policy) {
     if (dependencies.length === 0) {
         return { ok: false, why: "The commit lists no dependency metadata." };
+    }
+    // The OSV check asks about this many at most, and an unchecked malicious version must not pass.
+    if (dependencies.length > advisories_1.MAX_ADVISORY_QUERIES) {
+        return {
+            ok: false,
+            why: `It updates ${dependencies.length} dependencies, more than the ${advisories_1.MAX_ADVISORY_QUERIES} that the OSV check covers.`,
+        };
     }
     const results = dependencies.map((dep) => ({ dep, result: evaluateOne(dep, policy) }));
     const failures = results.filter(({ result }) => result.reason);
@@ -83870,9 +84106,11 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.standingReviews = standingReviews;
 exports.collectFacts = collectFacts;
 exports.currentHead = currentHead;
+const advisories_1 = __nccwpck_require__(8148);
 const compat_1 = __nccwpck_require__(2489);
 const decide_1 = __nccwpck_require__(5243);
 const dependabot_1 = __nccwpck_require__(5673);
+const go_visibility_1 = __nccwpck_require__(353);
 // The pull request commits and files endpoints stop listing at these counts.
 const MAX_COMMITS = 250;
 const MAX_FILES = 3000;
@@ -83948,7 +84186,10 @@ async function readPushers(octokit, owner, repo, branch) {
         .map((activity) => activity.actor?.login ?? "(unknown)");
     return [...new Set(pushers)];
 }
-/** Reads everything the decision needs. Throws when a list is cut short or a call fails. */
+/**
+ * Reads everything the decision needs, with the OSV advisories of the dependencies Dependabot
+ * lists. Throws when a list is cut short or a GitHub call fails.
+ */
 async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
     const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber });
     if (pr.commits > MAX_COMMITS) {
@@ -83982,6 +84223,11 @@ async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
         : [];
     if (options.fetchCompatibility)
         dependencies = await (0, compat_1.addCompatibility)(dependencies);
+    if (dependencies.length > 0) {
+        dependencies = await (0, advisories_1.addAdvisories)(dependencies, {
+            publicGoModules: (paths) => (0, go_visibility_1.publicModulePaths)(octokit, paths),
+        });
+    }
     const cache = new Map();
     const reviews = [];
     for (const review of standingReviews(rawReviews).values()) {
@@ -85018,6 +85264,7 @@ async function describeGoDiffs(changes, options = {}) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.resetRepositoryLookups = resetRepositoryLookups;
 exports.markPublicModules = markPublicModules;
+exports.publicModulePaths = publicModulePaths;
 const format_1 = __nccwpck_require__(8730);
 const go_report_1 = __nccwpck_require__(1668);
 const GITHUB_HOST = "github.com";
@@ -85117,6 +85364,19 @@ async function markPublicModules(octokit, changes, timeIsUp = () => false) {
         marked.push({ ...change, public: isPublic });
     }
     return [...marked, ...changes.slice(go_report_1.MAX_MODULES)];
+}
+/**
+ * The paths that `markPublicModules` marks public, asking it MAX_MODULES paths at a time so that
+ * every path is classified. Never throws.
+ */
+async function publicModulePaths(octokit, paths) {
+    const found = new Set();
+    for (let start = 0; start < paths.length; start += go_report_1.MAX_MODULES) {
+        const chunk = paths.slice(start, start + go_report_1.MAX_MODULES);
+        const marked = await markPublicModules(octokit, chunk.map((path) => ({ path, version: "", hash: "" })));
+        marked.filter((change) => change.public === true).forEach((change) => found.add(change.path));
+    }
+    return found;
 }
 
 
@@ -88013,6 +88273,7 @@ const decide_1 = __nccwpck_require__(5243);
 const enroll_1 = __nccwpck_require__(119);
 const errors_1 = __nccwpck_require__(4688);
 const facts_1 = __nccwpck_require__(6324);
+const advisories_1 = __nccwpck_require__(8148);
 const package_diff_1 = __nccwpck_require__(736);
 const PULL_ACTIONS = new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
 const REVIEW_ACTIONS = new Set(["submitted", "dismissed"]);
@@ -88119,7 +88380,13 @@ async function gatePull(octokit, ref, enrollment, defaultBranch, number, queueSh
         // A queue entry's result sits on the queue commit, where no reviewer reads a report.
         const { dependencies } = found.facts;
         const details = !queueSha && dependencies.length > 0
-            ? () => (0, package_diff_1.describeDependencyDiffs)(octokit, owner, repo, { baseSha: found.baseSha, headSha: found.facts.headSha, files: found.facts.files }, dependencies)
+            ? async () => {
+                const sections = [
+                    (0, advisories_1.describeAdvisories)(dependencies),
+                    await (0, package_diff_1.describeDependencyDiffs)(octokit, owner, repo, { baseSha: found.baseSha, headSha: found.facts.headSha, files: found.facts.files }, dependencies),
+                ].filter((section) => section !== undefined);
+                return sections.length > 0 ? sections.join("\n\n") : undefined;
+            }
             : undefined;
         const posted = await (0, check_1.postGateCheck)(octokit, owner, repo, sha, decision, runUrl, ref.appId, details);
         core.info(`#${number}: ${decision.conclusion} (${decision.reason})${posted ? "" : ", unchanged"}`);

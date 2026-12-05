@@ -14,9 +14,11 @@ const PUBLIC_HOSTS = new Set([
   "go.uber.org",
   "go.mongodb.org",
   "go.yaml.in",
-  "gopkg.in",
   "go.etcd.io",
 ]);
+const GOPKG_HOST = "gopkg.in";
+// The last element of a gopkg.in path: a package name and a major version, such as `yaml.v3`.
+const GOPKG_PACKAGE = /^(.+)\.v[0-9]+(?:-unstable)?$/;
 // The characters of a GitHub owner or repository name. A module path comes from a pull request,
 // so a name that isn't one never reaches the API URL.
 const GITHUB_NAME = /^[A-Za-z0-9_.-]+$/;
@@ -34,6 +36,25 @@ export function resetRepositoryLookups(): void {
   repositories.clear();
 }
 
+/**
+ * The GitHub owner and repository behind a module path, or undefined when the path names none:
+ * `github.com/<owner>/<repo>/...`, `gopkg.in/<pkg>.vN` for `go-<pkg>/<pkg>`, and
+ * `gopkg.in/<owner>/<pkg>.vN` for `<owner>/<pkg>`.
+ */
+function githubRepository(path: string): [string, string] | undefined {
+  const [host, ...rest] = path.split("/");
+  let owner: string | undefined;
+  let repo: string | undefined;
+  if (host === GITHUB_HOST) {
+    [owner, repo] = rest;
+  } else if (host === GOPKG_HOST && rest.length <= 2) {
+    const name = GOPKG_PACKAGE.exec(rest[rest.length - 1] ?? "")?.[1];
+    owner = rest.length === 2 ? rest[0] : `go-${name}`;
+    repo = name;
+  }
+  return isGithubName(owner) && isGithubName(repo) ? [owner, repo] : undefined;
+}
+
 async function isPublicRepository(octokit: Octokit, owner: string, repo: string): Promise<boolean> {
   try {
     const { data } = await octokit.rest.repos.get({ owner, repo });
@@ -47,10 +68,10 @@ async function isPublicRepository(octokit: Octokit, owner: string, repo: string)
  * Returns copies of the first MAX_MODULES changes, the ones that `describeGoDiffs` takes, with
  * `public` set, then the other changes as they are, in input order. Doesn't modify `changes` and
  * never throws. `public` is true when the module may be fetched from proxy.golang.org: the first
- * element of its path is a host in PUBLIC_HOSTS, or it is `github.com` and the repository named by
- * the next two elements is public. Every other module is not public. A `github.com` path whose
- * owner or repository isn't a valid GitHub name is not public and costs no API call. Any error
- * from the repository lookup, such as a 404, a 403, a 500 or a network failure, makes the
+ * element of its path is a host in PUBLIC_HOSTS, or the path names a public GitHub repository
+ * through `github.com` or `gopkg.in`. Every other module is not public. A `github.com` or
+ * `gopkg.in` path that names no valid GitHub repository is not public and costs no API call. Any
+ * error from the repository lookup, such as a 404, a 403, a 500 or a network failure, makes the
  * repository not public. Asks the GitHub API once for each repository in the whole process,
  * compared without case, with the spelling it meets first, and keeps the answer, including a
  * failure, for later calls.
@@ -61,9 +82,10 @@ export async function markPublicModules(
 ): Promise<GoModuleChange[]> {
   const marked: GoModuleChange[] = [];
   for (const change of changes.slice(0, MAX_MODULES)) {
-    const [host, owner, repo] = change.path.split("/");
-    let isPublic = PUBLIC_HOSTS.has(host);
-    if (host === GITHUB_HOST && isGithubName(owner) && isGithubName(repo)) {
+    let isPublic = PUBLIC_HOSTS.has(change.path.split("/")[0]);
+    const repository = githubRepository(change.path);
+    if (repository) {
+      const [owner, repo] = repository;
       const key = `${owner}/${repo}`.toLowerCase();
       let known = repositories.get(key);
       if (known === undefined) {

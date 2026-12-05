@@ -150,7 +150,6 @@ describe("markPublicModules", () => {
     "go.uber.org/zap",
     "go.mongodb.org/mongo-driver",
     "go.yaml.in/yaml/v3",
-    "gopkg.in/yaml.v3",
     "go.etcd.io/bbolt",
   ])("trusts %s without a call", async (path) => {
     const { octokit, get } = fakeOctokit();
@@ -158,6 +157,33 @@ describe("markPublicModules", () => {
     expect(await visibility(octokit, [path])).toEqual([true]);
     expect(get).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["gopkg.in/yaml.v3", "go-yaml", "yaml"],
+    ["gopkg.in/natefinch/lumberjack.v2", "natefinch", "lumberjack"],
+    ["gopkg.in/check.v1-unstable", "go-check", "check"],
+  ])("asks for the GitHub repository behind %s", async (path, owner, repo) => {
+    const { octokit, get } = fakeOctokit({ [`${owner}/${repo}`]: false });
+
+    expect(await visibility(octokit, [path])).toEqual([true]);
+    expect(get).toHaveBeenCalledWith({ owner, repo });
+  });
+
+  it("marks a gopkg.in module on a private repository private", async () => {
+    const { octokit } = fakeOctokit({ "corp/internal": true });
+
+    expect(await visibility(octokit, ["gopkg.in/corp/internal.v1"])).toEqual([false]);
+  });
+
+  it.each(["gopkg.in/yaml", "gopkg.in/a/b/c.v1", "gopkg.in/.v1", "gopkg.in/a/.v1"])(
+    "marks %s private without a call",
+    async (path) => {
+      const { octokit, get } = fakeOctokit();
+
+      expect(await visibility(octokit, [path])).toEqual([false]);
+      expect(get).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     "go.corp.io/x",

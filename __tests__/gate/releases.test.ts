@@ -43,6 +43,55 @@ function fake(answers: Record<string, object | Error>) {
 
 const DEPS_DEV = "https://api.deps.dev/v3/systems";
 
+const PARSER = "@typescript-eslint/parser";
+const PARSER_URL = "https://registry.npmjs.org/@typescript-eslint%2Fparser/8.73.0";
+const PARSER_ATTESTATIONS =
+  "https://registry.npmjs.org/-/npm/v1/attestations/@typescript-eslint%2Fparser@8.73.0";
+
+const parserManifest = (attestations?: object) => ({
+  name: PARSER,
+  version: "8.73.0",
+  _npmUser: { name: "GitHub Actions" },
+  dist: { attestations },
+});
+
+/** The registry's attestations of a version: a SLSA provenance statement for `subject`. */
+const registryProvenance = (subject: string, repository: string) => ({
+  attestations: [
+    {
+      predicateType: "https://slsa.dev/provenance/v1",
+      bundle: {
+        dsseEnvelope: {
+          payloadType: "application/vnd.in-toto+json",
+          payload: Buffer.from(
+            JSON.stringify({
+              _type: "https://in-toto.io/Statement/v1",
+              subject: [{ name: subject, digest: { sha512: "00" } }],
+              predicateType: "https://slsa.dev/provenance/v1",
+              predicate: {
+                buildDefinition: {
+                  externalParameters: {
+                    workflow: {
+                      repository,
+                      ref: "refs/heads/main",
+                      path: ".github/workflows/release.yml",
+                    },
+                  },
+                },
+              },
+            })
+          ).toString("base64"),
+        },
+      },
+    },
+  ],
+});
+
+const parserDep = () =>
+  dep({ name: PARSER, ecosystem: "npm_and_yarn", version: "8.73.0", previous: undefined });
+
+const LISTED = { provenance: { predicateType: "https://slsa.dev/provenance/v1" } };
+
 beforeEach(() => resetReleaseBreakers());
 
 describe("addReleaseFacts", () => {
@@ -338,6 +387,91 @@ describe("addReleaseFacts", () => {
 
     expect(fetchFn).not.toHaveBeenCalled();
     expect(result.map((d) => d.released)).toEqual([undefined, undefined]);
+  });
+
+  it("reads npm provenance from the registry when deps.dev lists none", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/npm/packages/%40typescript-eslint%2Fparser/versions/8.73.0`]: {
+        publishedAt: "2026-11-16T17:08:01Z",
+        attestations: [],
+        slsaProvenances: [],
+      },
+      [PARSER_URL]: parserManifest(LISTED),
+      [PARSER_ATTESTATIONS]: registryProvenance(
+        "pkg:npm/%40typescript-eslint/parser@8.73.0",
+        "https://github.com/typescript-eslint/typescript-eslint"
+      ),
+    });
+
+    const [result] = await addReleaseFacts([parserDep()], { fetchFn });
+
+    expect(result.released).toEqual({
+      publishedAt: Date.parse("2026-11-16T17:08:01Z"),
+      provenance: true,
+      sourceRepository: "github.com/typescript-eslint/typescript-eslint",
+      publisher: "GitHub Actions",
+    });
+  });
+
+  it("ignores a registry attestation that names another package version", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/npm/packages/%40typescript-eslint%2Fparser/versions/8.73.0`]: {
+        publishedAt: "2026-11-16T17:08:01Z",
+      },
+      [PARSER_URL]: parserManifest(LISTED),
+      [PARSER_ATTESTATIONS]: registryProvenance(
+        "pkg:npm/%40typescript-eslint/parser@8.72.2",
+        "https://github.com/typescript-eslint/typescript-eslint"
+      ),
+    });
+
+    const [result] = await addReleaseFacts([parserDep()], { fetchFn });
+
+    expect(result.released?.provenance).toBe(false);
+    expect(result.released?.sourceRepository).toBeUndefined();
+  });
+
+  it("keeps no provenance when the registry's attestations can't be read", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/npm/packages/%40typescript-eslint%2Fparser/versions/8.73.0`]: {
+        publishedAt: "2026-11-16T17:08:01Z",
+      },
+      [PARSER_URL]: parserManifest(LISTED),
+      [PARSER_ATTESTATIONS]: new Error("Unexpected token 'O', \"OK\" is not valid JSON"),
+    });
+
+    const [result] = await addReleaseFacts([parserDep()], { fetchFn });
+
+    expect(result.released?.provenance).toBe(false);
+    expect(result.released?.sourceRepository).toBeUndefined();
+  });
+
+  it("asks for the registry's attestations only when deps.dev lists no provenance and the registry lists one", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/npm/packages/%40typescript-eslint%2Fparser/versions/8.73.0`]: {
+        publishedAt: "2026-11-16T17:08:01Z",
+        ...attested("https://github.com/typescript-eslint/typescript-eslint"),
+      },
+      [PARSER_URL]: parserManifest(LISTED),
+      [`${DEPS_DEV}/npm/packages/left-pad/versions/1.3.1`]: { publishedAt: "2026-12-01T00:00:00Z" },
+      "https://registry.npmjs.org/left-pad/1.3.1": {
+        name: "left-pad",
+        version: "1.3.1",
+        dist: {},
+      },
+    });
+
+    await addReleaseFacts(
+      [
+        parserDep(),
+        dep({ name: "left-pad", ecosystem: "npm_and_yarn", version: "1.3.1", previous: undefined }),
+      ],
+      { fetchFn }
+    );
+
+    expect(fetchFn.mock.calls.map(([url]) => url)).not.toContainEqual(
+      expect.stringContaining("/-/npm/v1/attestations/")
+    );
   });
 
   it("leaves the input dependencies as they are", async () => {

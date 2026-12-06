@@ -113,16 +113,23 @@ async function depsDevVersion(
   });
 }
 
+/** What the registry manifest of an npm version says about its publish. */
+interface NpmManifest {
+  publisher?: string;
+  /** The registry lists a provenance attestation for the version. */
+  listsProvenance: boolean;
+}
+
 /**
- * The npm user that published a version, from its registry manifest. Undefined, without a request,
- * for a name or version npm doesn't allow, and for a version the registry doesn't know, a user
- * name that isn't one, or a failure.
+ * The registry manifest of an npm version. Undefined, without a request, for a name or version
+ * npm doesn't allow, and for a version the registry doesn't know or a failure. A publisher that
+ * isn't a user name is left out.
  */
-async function npmPublisher(
+async function npmManifest(
   name: string,
   version: string,
   fetchFn: FetchFn
-): Promise<string | undefined> {
+): Promise<NpmManifest | undefined> {
   if (!isPackageName(name) || !isPackageVersion(version)) return undefined;
   return ask(NPM_REGISTRY, `${name} ${version}`, async () => {
     const url = `${NPM_REGISTRY_URL}/${name.replaceAll("/", "%2F")}/${encodeURIComponent(version)}`;
@@ -137,12 +144,65 @@ async function npmPublisher(
       name?: unknown;
       version?: unknown;
       _npmUser?: unknown;
+      dist?: { attestations?: { provenance?: unknown } | null } | null;
     };
     if (body?.name !== name || body?.version !== version) {
       throw new Error("The npm registry returned another package.");
     }
     const user = (body._npmUser as { name?: unknown } | null | undefined)?.name;
-    return typeof user === "string" && NPM_USER.test(user) ? user : undefined;
+    return {
+      ...(typeof user === "string" && NPM_USER.test(user) ? { publisher: user } : {}),
+      listsProvenance: Boolean(body.dist?.attestations?.provenance),
+    };
+  });
+}
+
+/**
+ * The source repository in the SLSA provenance statement that the npm registry holds for a
+ * version. Undefined when no statement names exactly this package version, it names no GitHub
+ * workflow repository, or the request fails. The registry checks the statement's signature and
+ * subject before it accepts the publish.
+ */
+async function npmProvenanceRepository(
+  name: string,
+  version: string,
+  fetchFn: FetchFn
+): Promise<string | undefined> {
+  const subject = `pkg:npm/${name.replace(/^@/, "%40")}@${version}`;
+  return ask(NPM_REGISTRY, `${name} ${version}`, async () => {
+    const encoded = `${name.replaceAll("/", "%2F")}@${encodeURIComponent(version)}`;
+    const response = await fetchFn(`${NPM_REGISTRY_URL}/-/npm/v1/attestations/${encoded}`, {
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: "error",
+    });
+    if (response.status === 404) return undefined;
+    if (!response.ok) throw new Error(`The npm registry answered with HTTP ${response.status}.`);
+    const body = (await response.json()) as { attestations?: unknown };
+    const attestations = Array.isArray(body?.attestations) ? body.attestations : [];
+    for (const attestation of attestations) {
+      const payload = (attestation as { bundle?: { dsseEnvelope?: { payload?: unknown } } })?.bundle
+        ?.dsseEnvelope?.payload;
+      if (typeof payload !== "string") continue;
+      const statement = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as {
+        subject?: Array<{ name?: unknown }>;
+        predicateType?: unknown;
+        predicate?: {
+          buildDefinition?: { externalParameters?: { workflow?: { repository?: unknown } } };
+        };
+      };
+      if (
+        typeof statement?.predicateType !== "string" ||
+        !statement.predicateType.startsWith("https://slsa.dev/provenance/") ||
+        !statement.subject?.some((entry) => entry?.name === subject)
+      ) {
+        continue;
+      }
+      const repository =
+        statement.predicate?.buildDefinition?.externalParameters?.workflow?.repository;
+      const key = typeof repository === "string" ? repositoryKey(repository) : undefined;
+      if (key && SOURCE_REPOSITORY.test(key)) return key;
+    }
+    return undefined;
   });
 }
 
@@ -151,11 +211,19 @@ async function versionFacts(
   version: string,
   fetchFn: FetchFn
 ): Promise<VersionRelease | undefined> {
-  const [release, publisher] = await Promise.all([
+  const [release, manifest] = await Promise.all([
     depsDevVersion(dep, version, fetchFn),
-    dep.ecosystem === NPM_ECOSYSTEM ? npmPublisher(dep.name, version, fetchFn) : undefined,
+    dep.ecosystem === NPM_ECOSYSTEM ? npmManifest(dep.name, version, fetchFn) : undefined,
   ]);
-  return release && publisher ? { ...release, publisher } : release;
+  if (!release) return undefined;
+  let facts = release;
+  // deps.dev misses some npm provenance that the registry holds, so ask the registry before
+  // reporting none.
+  if (!release.provenance && manifest?.listsProvenance) {
+    const repository = await npmProvenanceRepository(dep.name, version, fetchFn);
+    if (repository) facts = { ...facts, provenance: true, sourceRepository: repository };
+  }
+  return manifest?.publisher ? { ...facts, publisher: manifest.publisher } : facts;
 }
 
 /**

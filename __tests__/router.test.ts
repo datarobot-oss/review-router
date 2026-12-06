@@ -3256,7 +3256,17 @@ describe("routing a Dependabot pull request by the gate's decision", () => {
     summary: "s",
     pending: true,
   } as const;
-  const opened = (author: string, gateDecision?: typeof passes | typeof waits | null) =>
+  const coolsDown = {
+    conclusion: "action_required",
+    reason: "cooling-down",
+    title: "t",
+    summary: "s",
+    pending: true,
+  } as const;
+  const opened = (
+    author: string,
+    gateDecision?: typeof passes | typeof waits | typeof coolsDown | null
+  ) =>
     handleOpened(mockOctokit as any, {
       owner: "org",
       repo: "repo",
@@ -3301,6 +3311,11 @@ describe("routing a Dependabot pull request by the gate's decision", () => {
       expect(mockOctokit.rest.issues.addLabels).toHaveBeenCalledWith(readyLabelAdded);
     });
 
+    it("adds no label while the gate waits for new versions to age", async () => {
+      await opened("dependabot[bot]", coolsDown);
+      expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
+    });
+
     it("adds the ready label when the repository has no gate", async () => {
       await opened("dependabot[bot]", null);
       expect(mockOctokit.rest.issues.addLabels).toHaveBeenCalledWith(readyLabelAdded);
@@ -3325,6 +3340,11 @@ describe("routing a Dependabot pull request by the gate's decision", () => {
 
     it("adds nothing while the gate passes it", async () => {
       await pushed({ gateDecision: passes });
+      expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
+    });
+
+    it("adds nothing while the gate waits for new versions to age", async () => {
+      await pushed({ gateDecision: coolsDown });
       expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
     });
 

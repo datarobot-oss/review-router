@@ -21,6 +21,22 @@ const PRERELEASE = [
   /\.(alpha|beta|rc|pre|preview|dev|snapshot|canary|next)/i,
 ];
 const MAX_REASONS = 5;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+// The ecosystems whose publish time and provenance the gate looks up.
+const RELEASE_ECOSYSTEMS = new Set(["pip", "uv", "npm_and_yarn", "go_modules"]);
+
+/** What deps.dev and the npm registry say about one version of a package. */
+export interface VersionRelease {
+  /** Publish time in milliseconds since the epoch. Missing when it is unknown. */
+  publishedAt?: number;
+  /** True when the version has a verified provenance attestation. */
+  provenance: boolean;
+  /** The repository the provenance names, such as `github.com/org/repo`. */
+  sourceRepository?: string;
+  /** The npm user that published the version. */
+  publisher?: string;
+}
 
 /** One updated dependency of a Dependabot pull request. */
 export interface DependencyFacts {
@@ -37,9 +53,19 @@ export interface DependencyFacts {
   compatibility?: number;
   /** OSV advisory IDs of the new version. Missing when they weren't checked. */
   advisories?: string[];
+  /** The new version. Missing when it wasn't looked up or is unknown. */
+  released?: VersionRelease;
+  /** The previous version. Missing when it wasn't looked up or is unknown. */
+  previousRelease?: VersionRelease;
 }
 
-export type DependencyVerdict = { ok: true; summary: string } | { ok: false; why: string };
+/**
+ * The decision on the dependencies of a pull request. `waitUntil`, in milliseconds since the
+ * epoch, is set when the only thing in the way is a new version that is too young: from then on
+ * the same facts pass.
+ */
+export type DependencyVerdict =
+  { ok: true; summary: string } | { ok: false; why: string; waitUntil?: number };
 
 function trimPunctuation(version: string): string {
   return version.replace(/[.,]$/, "");
@@ -200,9 +226,39 @@ function effectiveType(dep: DependencyFacts, settings: DependencySettings): Upda
 interface DependencyResult {
   reason?: string;
   note: string;
+  /** Set with `reason` when the version only has to get older, in milliseconds since the epoch. */
+  waitUntil?: number;
 }
 
-function evaluateOne(dep: DependencyFacts, policy: DependabotPolicy): DependencyResult {
+/** A duration as whole hours under 2 days, else as whole days, and under an hour as such. */
+function elapsed(ms: number): string {
+  const hours = Math.floor(ms / HOUR_MS);
+  // A clock behind the registry's makes the age negative.
+  if (hours < 1) return "less than an hour";
+  if (hours < 48) return hours === 1 ? "1 hour" : `${hours} hours`;
+  return `${Math.floor(ms / DAY_MS)} days`;
+}
+
+/** Why the new version lost the provenance or the source repository of the previous one, if it did. */
+function provenanceChange(dep: DependencyFacts): string | undefined {
+  const before = dep.previousRelease;
+  const after = dep.released;
+  if (!before || !after) return undefined;
+  if (before.provenance && !after.provenance) {
+    return `${dep.version} has no provenance, ${dep.previous} had it`;
+  }
+  if (before.sourceRepository && before.sourceRepository !== after.sourceRepository) {
+    const repository = after.sourceRepository ?? "an unknown repository";
+    return `${dep.version} was built from ${repository}, ${dep.previous} from ${before.sourceRepository}`;
+  }
+  return undefined;
+}
+
+function evaluateOne(
+  dep: DependencyFacts,
+  policy: DependabotPolicy,
+  now: number
+): DependencyResult {
   // A known malicious version waits for a person whatever the rules say.
   const malicious = dep.advisories?.filter(isMalicious) ?? [];
   if (malicious.length > 0) {
@@ -250,6 +306,28 @@ function evaluateOne(dep: DependencyFacts, policy: DependabotPolicy): Dependency
       );
     }
   }
+  const tracked = RELEASE_ECOSYSTEMS.has(dep.ecosystem);
+  if (tracked && settings.provenanceChange === "human") {
+    const change = provenanceChange(dep);
+    if (change) return fail(change);
+  }
+  // Last, so a version that waits for its age passes once it is old enough.
+  if (tracked && settings.minReleaseAge > 0) {
+    const published = dep.released?.publishedAt;
+    if (published === undefined) {
+      if (settings.unknownReleaseAge === "human") {
+        return fail(`the publish time of ${dep.version} is unknown`);
+      }
+    } else if (now - published < settings.minReleaseAge * DAY_MS) {
+      return {
+        ...fail(
+          `${dep.version} was published ${elapsed(now - published)} ago, ` +
+            `under the ${settings.minReleaseAge}-day minimum`
+        ),
+        waitUntil: published + settings.minReleaseAge * DAY_MS,
+      };
+    }
+  }
   const score = dep.compatibility === undefined ? "" : `, ${dep.compatibility}%`;
   return { note: `${type}${score}${via}` };
 }
@@ -257,13 +335,15 @@ function evaluateOne(dep: DependencyFacts, policy: DependabotPolicy): Dependency
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
  * of them pass. A pull request with more dependencies than the OSV check covers fails. A new
- * version that OSV lists as malicious fails whatever the rules say. A rule
- * with the action `human` beats every other rule. Otherwise the first matching rule decides, and
- * a dependency no rule matches follows the defaults.
+ * version that OSV lists as malicious fails whatever the rules say. A rule with the action
+ * `human` beats every other rule. Otherwise the first matching rule decides, and a dependency no
+ * rule matches follows the defaults. The release age counts to `now` and is checked last, so a
+ * verdict with `waitUntil` means every failing dependency is only too young.
  */
 export function evaluateDependencies(
   dependencies: DependencyFacts[],
-  policy: DependabotPolicy
+  policy: DependabotPolicy,
+  now: number = Date.now()
 ): DependencyVerdict {
   if (dependencies.length === 0) {
     return { ok: false, why: "The commit lists no dependency metadata." };
@@ -275,14 +355,18 @@ export function evaluateDependencies(
       why: `It updates ${dependencies.length} dependencies, more than the ${MAX_ADVISORY_QUERIES} that the OSV check covers.`,
     };
   }
-  const results = dependencies.map((dep) => ({ dep, result: evaluateOne(dep, policy) }));
+  const results = dependencies.map((dep) => ({ dep, result: evaluateOne(dep, policy, now) }));
   const failures = results.filter(({ result }) => result.reason);
   if (failures.length > 0) {
     const shown = failures
       .slice(0, MAX_REASONS)
       .map(({ dep, result }) => `\`${dep.name}\`: ${result.reason}.`);
     const more = failures.length > MAX_REASONS ? ` And ${failures.length - MAX_REASONS} more.` : "";
-    return { ok: false, why: `${shown.join(" ")}${more}` };
+    const why = `${shown.join(" ")}${more}`;
+    const waits = failures.map(({ result }) => result.waitUntil);
+    return waits.every((time) => time !== undefined)
+      ? { ok: false, why, waitUntil: Math.max(...waits) }
+      : { ok: false, why };
   }
   const list = results.map(({ dep, result }) => `\`${dep.name}\` (${result.note})`).join(", ");
   return { ok: true, summary: `Dependabot updates inside the policy: ${list}.` };

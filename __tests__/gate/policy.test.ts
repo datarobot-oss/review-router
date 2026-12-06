@@ -29,7 +29,7 @@ describe("parsePolicy", () => {
     expect(policy?.rules).toEqual([]);
   });
 
-  it("defaults to patch and minor, all dependency types, a score of 70 and a person for unknowns", () => {
+  it("defaults to patch and minor, all dependency types, a score of 70, 3 days of age and a person for unknowns", () => {
     expect(DEFAULT_SETTINGS).toEqual({
       ecosystems: ["npm_and_yarn", "pip", "uv", "go_modules"],
       updateTypes: ["patch", "minor"],
@@ -39,6 +39,9 @@ describe("parsePolicy", () => {
       unknownUpdateType: "derive",
       zeroMinorIsMajor: true,
       allowPrerelease: false,
+      minReleaseAge: 3,
+      unknownReleaseAge: "human",
+      provenanceChange: "human",
     });
   });
 
@@ -55,6 +58,9 @@ describe("parsePolicy", () => {
         "    unknown_update_type: human",
         "    zero_minor_is_major: false",
         "    allow_prerelease: true",
+        "    min_release_age: 0",
+        "    unknown_release_age: pass",
+        "    provenance_change: pass",
       ].join("\n")
     );
     expect(policy?.defaults).toEqual({
@@ -66,6 +72,9 @@ describe("parsePolicy", () => {
       unknownUpdateType: "human",
       zeroMinorIsMajor: false,
       allowPrerelease: true,
+      minReleaseAge: 0,
+      unknownReleaseAge: "pass",
+      provenanceChange: "pass",
     });
   });
 
@@ -212,12 +221,41 @@ describe("parsePolicy", () => {
     ["unknown_update_type: guess", /unknown_update_type/],
     ["zero_minor_is_major: yes please", /zero_minor_is_major/],
     ["allow_prerelease: 1", /allow_prerelease/],
+    ["min_release_age: -1", /min_release_age/],
+    ["min_release_age: 1.5", /min_release_age/],
+    ["min_release_age: 366", /min_release_age/],
+    ["unknown_release_age: wait", /unknown_release_age/],
+    ["provenance_change: ignore", /provenance_change/],
   ])("rejects the default %s", (line, message) => {
     expect(() => dependabot(`  allowed_paths: [a]\n  defaults:\n    ${line}`)).toThrow(message);
   });
 
   it("rejects an allowed path that is not a string", () => {
     expect(() => dependabot("  allowed_paths: [1]")).toThrow(/allowed_paths/);
+  });
+
+  it("reads the release settings of a rule", () => {
+    const policy = dependabot(
+      "  allowed_paths: [a]\n  rules:\n    - match: { dependency: 'corp-*' }\n      min_release_age: 0\n      unknown_release_age: pass"
+    );
+
+    expect(policy?.rules[0].settings).toEqual({ minReleaseAge: 0, unknownReleaseAge: "pass" });
+  });
+
+  it("tells whether any setting needs the release facts", () => {
+    const off = "  defaults:\n    min_release_age: 0\n    provenance_change: pass";
+    expect(dependabot("  allowed_paths: [a]")?.usesReleaseFacts).toBe(true);
+    expect(dependabot(`  allowed_paths: [a]\n${off}`)?.usesReleaseFacts).toBe(false);
+    expect(
+      dependabot(
+        `  allowed_paths: [a]\n${off}\n  rules:\n    - match: { dependency: x }\n      provenance_change: human`
+      )?.usesReleaseFacts
+    ).toBe(true);
+    expect(
+      dependabot(
+        `  allowed_paths: [a]\n${off}\n  rules:\n    - match: { dependency: x }\n      min_release_age: 1`
+      )?.usesReleaseFacts
+    ).toBe(true);
   });
 
   it("tells whether any setting needs the compatibility score", () => {

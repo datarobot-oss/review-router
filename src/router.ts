@@ -635,6 +635,11 @@ function gatePasses(decision: GateDecision | null | undefined): boolean {
   return decision?.conclusion === "success";
 }
 
+/** A pull request whose new versions only have to age passes on a later sweep without anyone. */
+function gateCoolsDown(decision: GateDecision | null | undefined): boolean {
+  return decision?.reason === "cooling-down";
+}
+
 async function addDependabotReadyLabel(
   octokit: Octokit,
   ctx: { owner: string; repo: string; prNumber: number; inputs: ActionInputs }
@@ -676,14 +681,17 @@ export interface DependabotPushContext {
 /**
  * Routes a Dependabot pull request for review once the gate stops passing it, for example after a
  * person pushes to its branch or the scheduled sweep finds it blocked. At open, a pull request
- * that the gate passes is left unrouted.
+ * that the gate passes is left unrouted. A pull request that only waits for its new versions to age
+ * is never routed.
  */
 export async function handleDependabotPush(
   octokit: Octokit,
   ctx: DependabotPushContext
 ): Promise<void> {
   if (!ctx.teamsConfig.dependabot?.auto_label || ctx.author !== DEPENDABOT_LOGIN) return;
-  if (!ctx.gateDecision || gatePasses(ctx.gateDecision)) return;
+  if (!ctx.gateDecision || gatePasses(ctx.gateDecision) || gateCoolsDown(ctx.gateDecision)) {
+    return;
+  }
   const alreadyRouted = ctx.labels.some((name) =>
     isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases)
   );
@@ -710,6 +718,12 @@ export async function handleOpened(octokit: Octokit, ctx: OpenedContext): Promis
   if (ctx.teamsConfig.dependabot?.auto_label && ctx.author === DEPENDABOT_LOGIN) {
     if (gatePasses(ctx.gateDecision)) {
       core.info(`Dependabot PR #${ctx.prNumber} passes the gate, so it is not routed for review`);
+      return;
+    }
+    if (gateCoolsDown(ctx.gateDecision)) {
+      core.info(
+        `Dependabot PR #${ctx.prNumber} waits for its new versions to age, so it is not routed yet`
+      );
       return;
     }
     await addDependabotReadyLabel(octokit, ctx);

@@ -3,10 +3,12 @@ import { Octokit } from "../../src/types";
 import { addAdvisories } from "../../src/gate/advisories";
 import { addCompatibility } from "../../src/gate/compat";
 import { publicModulePaths } from "../../src/gate/package-diff/go-visibility";
+import { addReleaseFacts } from "../../src/gate/releases";
 
 jest.mock("../../src/gate/advisories");
 jest.mock("../../src/gate/compat");
 jest.mock("../../src/gate/package-diff/go-visibility");
+jest.mock("../../src/gate/releases");
 
 beforeEach(() => {
   jest.mocked(addAdvisories).mockReset();
@@ -313,6 +315,22 @@ describe("collectFacts", () => {
 
     expect(paths).toEqual(new Set(["github.com/google/uuid"]));
     expect(publicModulePaths).toHaveBeenCalledWith(octokit, ["github.com/google/uuid"]);
+  });
+
+  it("looks up release facts only when asked", async () => {
+    jest
+      .mocked(addReleaseFacts)
+      .mockImplementation(async (deps) =>
+        deps.map((dep) => ({ ...dep, released: { provenance: true } }))
+      );
+    const asked = fakeOctokit({ commits: [metadataCommit(DEPENDABOT_MESSAGE)] });
+
+    const withFacts = await collectFacts(asked.octokit, "o", "r", 7, { fetchReleases: true });
+    const without = await collectFacts(asked.octokit, "o", "r", 7);
+
+    expect(withFacts.facts.dependencies[0].released).toEqual({ provenance: true });
+    expect(without.facts.dependencies[0].released).toBeUndefined();
+    expect(addReleaseFacts).toHaveBeenCalledTimes(1);
   });
 
   it("asks OSV nothing for a pull request that Dependabot did not open", async () => {

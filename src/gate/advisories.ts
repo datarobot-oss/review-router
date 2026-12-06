@@ -50,6 +50,11 @@ export interface AdvisoryOptions {
   fetchFn?: FetchFn;
 }
 
+/** The OSV ecosystem of a Dependabot ecosystem, or undefined for one OSV doesn't cover. */
+export function osvEcosystem(ecosystem: string): string | undefined {
+  return OSV_ECOSYSTEMS.get(ecosystem);
+}
+
 /** The name the registries know the package by: a Python name without its extras. */
 export function bareName(dep: DependencyFacts): string {
   return OSV_ECOSYSTEMS.get(dep.ecosystem) === "PyPI"
@@ -76,7 +81,7 @@ export function isMalicious(id: string): boolean {
 }
 
 /** The advisory IDs of each result, or undefined when the body isn't a full answer. */
-function readIds(body: unknown, expected: number): string[][] | undefined {
+export function readIds(body: unknown, expected: number): string[][] | undefined {
   const results = (body as { results?: unknown } | null)?.results;
   if (!Array.isArray(results) || results.length !== expected) return undefined;
   const ids: string[][] = [];

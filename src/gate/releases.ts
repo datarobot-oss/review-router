@@ -92,7 +92,11 @@ function readVersion(body: unknown): VersionRelease {
   };
 }
 
-async function depsDevVersion(
+/**
+ * What deps.dev says about one version of a dependency. Undefined for a version deps.dev doesn't
+ * know and for a failed request.
+ */
+export async function depsDevVersion(
   dep: DependencyFacts,
   version: string,
   fetchFn: FetchFn

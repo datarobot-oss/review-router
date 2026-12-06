@@ -5,6 +5,7 @@ import { CommitFacts, DEPENDABOT_LOGIN, GateFacts, ReviewFacts } from "./decide"
 import { parseDependencies } from "./dependabot";
 import { publicModulePaths } from "./package-diff/go-visibility";
 import { addReleaseFacts } from "./releases";
+import { addFixFacts } from "./fixes";
 
 // The pull request commits and files endpoints stop listing at these counts.
 const MAX_COMMITS = 250;
@@ -167,6 +168,7 @@ export async function collectFacts(
     dependencies = await addAdvisories(dependencies, { publicGoModules });
     if (options.fetchReleases) {
       dependencies = await addReleaseFacts(dependencies, { publicGoModules });
+      dependencies = await addFixFacts(dependencies);
     }
   }
 

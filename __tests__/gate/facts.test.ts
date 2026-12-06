@@ -4,15 +4,19 @@ import { addAdvisories } from "../../src/gate/advisories";
 import { addCompatibility } from "../../src/gate/compat";
 import { publicModulePaths } from "../../src/gate/package-diff/go-visibility";
 import { addReleaseFacts } from "../../src/gate/releases";
+import { addFixFacts } from "../../src/gate/fixes";
 
 jest.mock("../../src/gate/advisories");
 jest.mock("../../src/gate/compat");
 jest.mock("../../src/gate/package-diff/go-visibility");
 jest.mock("../../src/gate/releases");
+jest.mock("../../src/gate/fixes");
 
 beforeEach(() => {
   jest.mocked(addAdvisories).mockReset();
   jest.mocked(addAdvisories).mockImplementation(async (deps) => deps);
+  jest.mocked(addFixFacts).mockReset();
+  jest.mocked(addFixFacts).mockImplementation(async (deps) => deps);
 });
 
 const user = (login: string, type = "User") => ({ login, type });
@@ -344,6 +348,30 @@ describe("collectFacts", () => {
     expect(withFacts.facts.dependencies[0].released).toEqual({ provenance: true });
     expect(without.facts.dependencies[0].released).toBeUndefined();
     expect(addReleaseFacts).toHaveBeenCalledTimes(1);
+  });
+
+  it("dates the vulnerability fixes after the release facts, and only with them", async () => {
+    jest
+      .mocked(addReleaseFacts)
+      .mockImplementation(async (deps) =>
+        deps.map((dep) => ({ ...dep, released: { provenance: true } }))
+      );
+    jest.mocked(addFixFacts).mockImplementation(async (deps) =>
+      deps.map((dep) => ({
+        ...dep,
+        fixes: dep.released ? [{ id: "GHSA-1", fixedVersion: "1.0.1", fixedAt: 1 }] : [],
+      }))
+    );
+    const asked = fakeOctokit({ commits: [metadataCommit(DEPENDABOT_MESSAGE)] });
+
+    const withFacts = await collectFacts(asked.octokit, "o", "r", 7, { fetchReleases: true });
+    const without = await collectFacts(asked.octokit, "o", "r", 7);
+
+    expect(withFacts.facts.dependencies[0].fixes).toEqual([
+      { id: "GHSA-1", fixedVersion: "1.0.1", fixedAt: 1 },
+    ]);
+    expect(without.facts.dependencies[0].fixes).toBeUndefined();
+    expect(addFixFacts).toHaveBeenCalledTimes(1);
   });
 
   it("asks OSV nothing for a pull request that Dependabot did not open", async () => {

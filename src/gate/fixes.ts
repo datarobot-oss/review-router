@@ -70,7 +70,9 @@ function sameName(a: string, b: string, ecosystem: string): boolean {
 
 /**
  * The version that fixed an advisory in the range that holds `previous`, from the advisory's
- * ranges for the package. Undefined when no range holds it or a version can't be compared.
+ * ranges for the package. When several ranges hold it, the oldest of their fixes, so that
+ * inconsistent data never makes a fix look fresher than it is. Undefined when no range holds it
+ * or a version can't be compared.
  */
 function fixedVersion(
   advisory: unknown,
@@ -80,6 +82,7 @@ function fixedVersion(
   const ecosystem = osvEcosystem(dep.ecosystem) as string;
   const name = bareName(dep);
   const affected = (advisory as { affected?: unknown } | null)?.affected;
+  let oldest: string | undefined;
   for (const entry of Array.isArray(affected) ? affected : []) {
     const pkg = (entry as { package?: { name?: unknown; ecosystem?: unknown } })?.package;
     if (pkg?.ecosystem !== ecosystem || typeof pkg.name !== "string") continue;
@@ -98,12 +101,12 @@ function fixedVersion(
         const fromStart = compare(introduced, previous);
         const beforeFix = compare(previous, fixed);
         if (fromStart !== undefined && beforeFix !== undefined && fromStart <= 0 && beforeFix < 0) {
-          return fixed;
+          if (oldest === undefined || (compare(fixed, oldest) as number) < 0) oldest = fixed;
         }
       }
     }
   }
-  return undefined;
+  return oldest;
 }
 
 /**

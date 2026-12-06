@@ -125,6 +125,35 @@ describe("addFixFacts", () => {
     expect(result.fixes).toBeUndefined();
   });
 
+  it("takes the oldest fix when several ranges hold the previous version", async () => {
+    const overlapping = {
+      id: GHSA,
+      affected: [
+        {
+          package: { name: "cross-spawn", ecosystem: "npm" },
+          ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "7.1.1" }] }],
+        },
+        {
+          package: { name: "cross-spawn", ecosystem: "npm" },
+          ranges: [{ type: "SEMVER", events: [{ introduced: "7.0.0" }, { fixed: "7.0.9" }] }],
+        },
+      ],
+    };
+    const fetchFn = fake([[GHSA]], {
+      ...known(),
+      [`${VULNS}/${GHSA}`]: overlapping,
+      [`${DEPS_DEV}/npm/packages/cross-spawn/versions/7.0.9`]: {
+        publishedAt: "2026-06-01T00:00:00Z",
+      },
+    });
+
+    const [result] = await addFixFacts([dep()], { fetchFn });
+
+    expect(result.fixes).toEqual([
+      { id: GHSA, fixedVersion: "7.0.9", fixedAt: Date.parse("2026-06-01T00:00:00Z") },
+    ]);
+  });
+
   it("reads only the ranges of the bumped package", async () => {
     const fetchFn = fake([[GHSA]], known("cross-spawn-async"));
 

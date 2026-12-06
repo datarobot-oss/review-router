@@ -317,6 +317,19 @@ describe("collectFacts", () => {
     expect(publicModulePaths).toHaveBeenCalledWith(octokit, ["github.com/google/uuid"]);
   });
 
+  it("gives the compatibility lookup the same Go repository lookups", async () => {
+    jest.mocked(addCompatibility).mockImplementation(async (deps) => deps);
+    jest.mocked(publicModulePaths).mockResolvedValue(new Set(["github.com/google/uuid"]));
+    const { octokit } = fakeOctokit({ commits: [metadataCommit(DEPENDABOT_MESSAGE)] });
+    await collectFacts(octokit, "o", "r", 7, { fetchCompatibility: true });
+    const publicGoModules = jest.mocked(addCompatibility).mock.calls[0][1]?.publicGoModules;
+
+    const paths = await publicGoModules?.(["github.com/google/uuid"]);
+
+    expect(paths).toEqual(new Set(["github.com/google/uuid"]));
+    expect(publicModulePaths).toHaveBeenCalledWith(octokit, ["github.com/google/uuid"]);
+  });
+
   it("looks up release facts only when asked", async () => {
     jest
       .mocked(addReleaseFacts)

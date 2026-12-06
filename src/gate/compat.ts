@@ -67,16 +67,41 @@ export async function fetchCompatibility(
   }
 }
 
-/** Adds the score to each dependency. Looks up at most 30, in small batches. */
+const GO_ECOSYSTEM = "go_modules";
+
+export interface CompatibilityOptions {
+  /** The Go module paths that may leave the gate. Without it, no Go module is sent. */
+  publicGoModules?: (paths: string[]) => Promise<Set<string>>;
+  fetchFn?: FetchFn;
+}
+
+/**
+ * Adds the score to each dependency. Looks up at most 30, in small batches. Sends a Go module
+ * only when `publicGoModules` names its path. A dependency that isn't looked up has no score.
+ */
 export async function addCompatibility(
   dependencies: DependencyFacts[],
-  fetchFn?: FetchFn
+  options: CompatibilityOptions = {}
 ): Promise<DependencyFacts[]> {
   const result = dependencies.map((dep) => ({ ...dep }));
-  const looked = result.slice(0, MAX_LOOKUPS);
+  const candidates = result.slice(0, MAX_LOOKUPS);
+  const goPaths = candidates.filter((dep) => dep.ecosystem === GO_ECOSYSTEM).map((dep) => dep.name);
+  let publicGo = new Set<string>();
+  if (goPaths.length > 0 && options.publicGoModules) {
+    try {
+      publicGo = await options.publicGoModules(goPaths);
+    } catch (error) {
+      core.info(
+        `No compatibility score for Go modules: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+  const looked = candidates.filter(
+    (dep) => dep.ecosystem !== GO_ECOSYSTEM || publicGo.has(dep.name)
+  );
   for (let start = 0; start < looked.length; start += BATCH_SIZE) {
     const batch = looked.slice(start, start + BATCH_SIZE);
-    const scores = await Promise.all(batch.map((dep) => fetchCompatibility(dep, fetchFn)));
+    const scores = await Promise.all(batch.map((dep) => fetchCompatibility(dep, options.fetchFn)));
     batch.forEach((dep, index) => {
       dep.compatibility = scores[index];
     });

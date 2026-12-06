@@ -159,9 +159,11 @@ export async function collectFacts(
           pr.head.ref.split("/")[1] ?? ""
         )
       : [];
-  if (options.fetchCompatibility) dependencies = await addCompatibility(dependencies);
+  const publicGoModules = (paths: string[]) => publicModulePaths(octokit, paths);
+  if (options.fetchCompatibility) {
+    dependencies = await addCompatibility(dependencies, { publicGoModules });
+  }
   if (dependencies.length > 0) {
-    const publicGoModules = (paths: string[]) => publicModulePaths(octokit, paths);
     dependencies = await addAdvisories(dependencies, { publicGoModules });
     if (options.fetchReleases) {
       dependencies = await addReleaseFacts(dependencies, { publicGoModules });

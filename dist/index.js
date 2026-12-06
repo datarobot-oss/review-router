@@ -83131,9 +83131,11 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.MAX_ADVISORY_QUERIES = void 0;
 exports.resetAdvisoryBreaker = resetAdvisoryBreaker;
+exports.osvEcosystem = osvEcosystem;
 exports.bareName = bareName;
 exports.canonicalVersion = canonicalVersion;
 exports.isMalicious = isMalicious;
+exports.readIds = readIds;
 exports.addAdvisories = addAdvisories;
 exports.describeAdvisories = describeAdvisories;
 const core = __importStar(__nccwpck_require__(7484));
@@ -83164,6 +83166,10 @@ let consecutiveFailures = 0;
 /** Forgets earlier failures. Only tests need it: a run is one process. */
 function resetAdvisoryBreaker() {
     consecutiveFailures = 0;
+}
+/** The OSV ecosystem of a Dependabot ecosystem, or undefined for one OSV doesn't cover. */
+function osvEcosystem(ecosystem) {
+    return OSV_ECOSYSTEMS.get(ecosystem);
 }
 /** The name the registries know the package by: a Python name without its extras. */
 function bareName(dep) {
@@ -84052,6 +84058,10 @@ function evaluateOne(dep, policy, now) {
             }
         }
         else if (now - published < settings.minReleaseAge * DAY_MS) {
+            // A fix younger than the minimum couldn't have been taken any sooner, so it doesn't wait.
+            const fresh = dep.fixes?.find((fix) => now - fix.fixedAt < settings.minReleaseAge * DAY_MS);
+            if (fresh)
+                return { note: `${noteOf(dep, type, via)}, fixes ${fresh.id}` };
             return {
                 ...fail(`${dep.version} was published ${elapsed(now - published)} ago, ` +
                     `under the ${settings.minReleaseAge}-day minimum`),
@@ -84059,8 +84069,12 @@ function evaluateOne(dep, policy, now) {
             };
         }
     }
+    return { note: noteOf(dep, type, via) };
+}
+/** How a passing dependency appears in the summary: its update type, score and rule. */
+function noteOf(dep, type, via) {
     const score = dep.compatibility === undefined ? "" : `, ${dep.compatibility}%`;
-    return { note: `${type}${score}${via}` };
+    return `${type}${score}${via}`;
 }
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
@@ -84245,6 +84259,7 @@ const decide_1 = __nccwpck_require__(5243);
 const dependabot_1 = __nccwpck_require__(5673);
 const go_visibility_1 = __nccwpck_require__(353);
 const releases_1 = __nccwpck_require__(5938);
+const fixes_1 = __nccwpck_require__(7676);
 // The pull request commits and files endpoints stop listing at these counts.
 const MAX_COMMITS = 250;
 const MAX_FILES = 3000;
@@ -84363,6 +84378,7 @@ async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
         dependencies = await (0, advisories_1.addAdvisories)(dependencies, { publicGoModules });
         if (options.fetchReleases) {
             dependencies = await (0, releases_1.addReleaseFacts)(dependencies, { publicGoModules });
+            dependencies = await (0, fixes_1.addFixFacts)(dependencies);
         }
     }
     const cache = new Map();
@@ -84399,6 +84415,210 @@ async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
 async function currentHead(octokit, owner, repo, prNumber) {
     const { data } = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber });
     return data.head.sha;
+}
+
+
+/***/ }),
+
+/***/ 7676:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.resetFixBreaker = resetFixBreaker;
+exports.addFixFacts = addFixFacts;
+const core = __importStar(__nccwpck_require__(7484));
+const advisories_1 = __nccwpck_require__(8148);
+const releases_1 = __nccwpck_require__(5938);
+const OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch";
+const OSV_VULN_URL = "https://api.osv.dev/v1/vulns";
+const TIMEOUT_MS = 10_000;
+/** The most advisories of one pull request whose fix the gate looks up. */
+const MAX_FIX_LOOKUPS = 10;
+// A plain release version, such as 7.1.1 or v1.2. Anything else can't be placed in a range.
+const PLAIN_VERSION = /^v?\d+(\.\d+)*$/;
+// After this many failed requests in a row, the gate stops asking for the rest of the run.
+const MAX_CONSECUTIVE_FAILURES = 3;
+let consecutiveFailures = 0;
+/** Forgets earlier failures. Only tests need it: a run is one process. */
+function resetFixBreaker() {
+    consecutiveFailures = 0;
+}
+async function osv(request) {
+    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES)
+        return undefined;
+    try {
+        const result = await request();
+        consecutiveFailures = 0;
+        return result;
+    }
+    catch (error) {
+        consecutiveFailures += 1;
+        core.info(`No vulnerability fixes: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+    }
+}
+/** Negative, zero or positive like a comparator, or undefined when a version isn't plain. */
+function compare(a, b) {
+    if (!PLAIN_VERSION.test(a) || !PLAIN_VERSION.test(b))
+        return undefined;
+    const parts = (version) => version.replace(/^v/, "").split(".").map(Number);
+    const [x, y] = [parts(a), parts(b)];
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+        const difference = (x[i] ?? 0) - (y[i] ?? 0);
+        if (difference !== 0)
+            return difference;
+    }
+    return 0;
+}
+/** Compares names like the ecosystem: PyPI ignores case and treats `-`, `_` and `.` alike. */
+function sameName(a, b, ecosystem) {
+    if (ecosystem !== "PyPI")
+        return a === b;
+    const normal = (name) => name.toLowerCase().replace(/[-_.]+/g, "-");
+    return normal(a) === normal(b);
+}
+/**
+ * The version that fixed an advisory in the range that holds `previous`, from the advisory's
+ * ranges for the package. When several ranges hold it, the oldest of their fixes, so that
+ * inconsistent data never makes a fix look fresher than it is. Undefined when no range holds it
+ * or a version can't be compared.
+ */
+function fixedVersion(advisory, dep, previous) {
+    const ecosystem = (0, advisories_1.osvEcosystem)(dep.ecosystem);
+    const name = (0, advisories_1.bareName)(dep);
+    const affected = advisory?.affected;
+    let oldest;
+    for (const entry of Array.isArray(affected) ? affected : []) {
+        const pkg = entry?.package;
+        if (pkg?.ecosystem !== ecosystem || typeof pkg.name !== "string")
+            continue;
+        if (!sameName(pkg.name, name, ecosystem))
+            continue;
+        const ranges = entry.ranges;
+        for (const range of Array.isArray(ranges) ? ranges : []) {
+            const events = range?.events;
+            let introduced;
+            for (const event of Array.isArray(events) ? events : []) {
+                const { introduced: start, fixed } = (event ?? {});
+                if (typeof start === "string")
+                    introduced = start;
+                if (typeof fixed !== "string" || introduced === undefined)
+                    continue;
+                const fromStart = compare(introduced, previous);
+                const beforeFix = compare(previous, fixed);
+                if (fromStart !== undefined && beforeFix !== undefined && fromStart <= 0 && beforeFix < 0) {
+                    if (oldest === undefined || compare(fixed, oldest) < 0)
+                        oldest = fixed;
+                }
+            }
+        }
+    }
+    return oldest;
+}
+/**
+ * Returns copies of the dependencies with `fixes` set to the vulnerabilities of the previous
+ * version that the new version no longer has, each with the version that fixed it in the release
+ * line of the previous version and when that version was published. Asks OSV once about the
+ * previous version of each bump whose new version the OSV check covered, then reads at most 10
+ * advisories, and asks deps.dev when each fix was published. A fix the gate can't place or date is
+ * left out. A malicious advisory never counts. Doesn't modify `dependencies` and never throws.
+ */
+async function addFixFacts(dependencies, options = {}) {
+    const fetchFn = options.fetchFn ?? fetch;
+    const result = dependencies.map((dep) => ({ ...dep }));
+    // The OSV check sent these, so they may leave the gate: a Go module among them is public.
+    const asked = result.filter((dep) => dep.advisories !== undefined && dep.previous);
+    if (asked.length === 0)
+        return result;
+    const previousIds = await osv(async () => {
+        const response = await fetchFn(OSV_BATCH_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                queries: asked.map((dep) => ({
+                    package: { name: (0, advisories_1.bareName)(dep), ecosystem: (0, advisories_1.osvEcosystem)(dep.ecosystem) },
+                    version: (0, advisories_1.canonicalVersion)(dep.ecosystem, dep.previous),
+                })),
+            }),
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+            redirect: "error",
+        });
+        if (!response.ok)
+            throw new Error("OSV answered with an error status.");
+        const ids = (0, advisories_1.readIds)(await response.json(), asked.length);
+        if (!ids)
+            throw new Error("OSV answered with an unexpected body.");
+        return ids;
+    });
+    if (!previousIds)
+        return result;
+    let lookups = 0;
+    for (const [index, dep] of asked.entries()) {
+        const fixedIds = previousIds[index].filter((id) => !(0, advisories_1.isMalicious)(id) && !dep.advisories.includes(id));
+        const fixes = [];
+        for (const id of fixedIds) {
+            if (lookups >= MAX_FIX_LOOKUPS)
+                break;
+            lookups += 1;
+            const advisory = await osv(async () => {
+                const response = await fetchFn(`${OSV_VULN_URL}/${encodeURIComponent(id)}`, {
+                    signal: AbortSignal.timeout(TIMEOUT_MS),
+                    redirect: "error",
+                });
+                // An ID OSV doesn't know says nothing about the host.
+                if (response.status === 404)
+                    return undefined;
+                if (!response.ok)
+                    throw new Error(`OSV answered with HTTP ${response.status}.`);
+                return response.json();
+            });
+            const version = advisory === undefined ? undefined : fixedVersion(advisory, dep, dep.previous);
+            if (!version)
+                continue;
+            const published = (await (0, releases_1.depsDevVersion)(dep, version, fetchFn))
+                ?.publishedAt;
+            if (published !== undefined)
+                fixes.push({ id, fixedVersion: version, fixedAt: published });
+        }
+        if (fixes.length > 0)
+            dep.fixes = fixes;
+    }
+    return result;
 }
 
 
@@ -88442,6 +88662,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.resetReleaseBreakers = resetReleaseBreakers;
+exports.depsDevVersion = depsDevVersion;
 exports.addReleaseFacts = addReleaseFacts;
 const core = __importStar(__nccwpck_require__(7484));
 const advisories_1 = __nccwpck_require__(8148);
@@ -88514,6 +88735,10 @@ function readVersion(body) {
         ...(repository ? { sourceRepository: repository } : {}),
     };
 }
+/**
+ * What deps.dev says about one version of a dependency. Undefined for a version deps.dev doesn't
+ * know and for a failed request.
+ */
 async function depsDevVersion(dep, version, fetchFn) {
     const system = SYSTEMS.get(dep.ecosystem);
     return ask(DEPS_DEV, `${dep.name} ${version}`, async () => {

@@ -83108,6 +83108,8 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.MAX_ADVISORY_QUERIES = void 0;
 exports.resetAdvisoryBreaker = resetAdvisoryBreaker;
+exports.bareName = bareName;
+exports.canonicalVersion = canonicalVersion;
 exports.isMalicious = isMalicious;
 exports.addAdvisories = addAdvisories;
 exports.describeAdvisories = describeAdvisories;
@@ -83140,16 +83142,18 @@ let consecutiveFailures = 0;
 function resetAdvisoryBreaker() {
     consecutiveFailures = 0;
 }
-/** The name OSV knows the package by. */
-function osvName(dep) {
+/** The name the registries know the package by: a Python name without its extras. */
+function bareName(dep) {
     return OSV_ECOSYSTEMS.get(dep.ecosystem) === "PyPI"
         ? dep.name.replace(PYTHON_EXTRAS, "")
         : dep.name;
 }
-/** The version as OSV stores it. A Go module version starts with `v`, which Dependabot drops. */
-function osvVersion(dep) {
-    const { version } = dep;
-    return dep.ecosystem === GO_ECOSYSTEM && version && !version.startsWith("v")
+/**
+ * A version as the registries store it. A Go module version starts with `v`, which Dependabot
+ * drops.
+ */
+function canonicalVersion(ecosystem, version) {
+    return ecosystem === GO_ECOSYSTEM && version && !version.startsWith("v")
         ? `v${version}`
         : version;
 }
@@ -83210,8 +83214,8 @@ async function addAdvisories(dependencies, options = {}) {
         return result;
     const fetchFn = options.fetchFn ?? fetch;
     const queries = asked.map((dep) => ({
-        package: { name: osvName(dep), ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
-        version: osvVersion(dep),
+        package: { name: bareName(dep), ecosystem: OSV_ECOSYSTEMS.get(dep.ecosystem) },
+        version: canonicalVersion(dep.ecosystem, dep.version),
     }));
     try {
         const response = await fetchFn(OSV_URL, {
@@ -83603,7 +83607,27 @@ function findApprover(facts) {
 function findChangeRequest(facts) {
     return facts.reviews.find((review) => review.state === "CHANGES_REQUESTED" && review.userType === "User" && review.canWrite)?.user;
 }
-function evaluateDependabot(facts, policy) {
+/**
+ * A warning for each npm dependency whose new version another npm user published than the
+ * previous one, or undefined when there is none.
+ */
+function publisherWarning(dependencies) {
+    const changes = dependencies.filter((dep) => dep.released?.publisher !== undefined &&
+        dep.previousRelease?.publisher !== undefined &&
+        dep.released.publisher !== dep.previousRelease.publisher);
+    if (changes.length === 0)
+        return undefined;
+    const listed = changes
+        .map((dep) => `\`${dep.name}\`: \`${dep.released?.publisher}\`, the previous version \`${dep.previousRelease?.publisher}\``)
+        .join("; ");
+    return (`**Warning:** another npm user published the new version of ${listed}. A package with ` +
+        "several maintainers does this, and so does a stolen token. Check the release before you approve.");
+}
+/** A time in milliseconds since the epoch as `2026-12-08 07:00 UTC`. */
+function utcMinute(ms) {
+    return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+function evaluateDependabot(facts, policy, now) {
     if (facts.author !== exports.DEPENDABOT_LOGIN || facts.authorType !== "Bot") {
         return { ok: false, why: "The author is not Dependabot." };
     }
@@ -83642,17 +83666,20 @@ function evaluateDependabot(facts, policy) {
     const outside = facts.files.find((file) => !(0, policy_1.matchesAny)(file, policy.allowedPaths));
     if (outside)
         return { ok: false, why: `\`${outside}\` is outside the allowed paths.` };
-    const dependencies = (0, dependabot_1.evaluateDependencies)(facts.dependencies, policy);
+    const dependencies = (0, dependabot_1.evaluateDependencies)(facts.dependencies, policy, now);
     if (!dependencies.ok)
-        return { ok: false, why: dependencies.why };
+        return dependencies;
     return { ok: true, summary: dependencies.summary };
 }
 /**
  * Decides the "Bouncer" state of one pull request from plain facts.
  * Order: a writer's change request blocks, a person's approval passes, a policy family
- * passes, everything else waits for a person.
+ * passes, a Dependabot update whose only problem is a version younger than its minimum age waits
+ * for time to pass ("cooling-down"), everything else waits for a person. Adds a warning to the
+ * summary of a Dependabot pull request when another npm user published a new version than the
+ * previous one. `now` is the time the release ages count to.
  */
-function decideGate(facts, policy) {
+function decideGate(facts, policy, now = Date.now()) {
     const changeRequester = findChangeRequest(facts);
     if (changeRequester) {
         return {
@@ -83671,13 +83698,25 @@ function decideGate(facts, policy) {
             summary: `@${approver} approved the current commit.`,
         };
     }
-    const family = evaluateDependabot(facts, policy.dependabot);
+    const family = evaluateDependabot(facts, policy.dependabot, now);
+    const warning = facts.author === exports.DEPENDABOT_LOGIN ? publisherWarning(facts.dependencies) : undefined;
+    const withWarning = (summary) => (warning ? `${summary}\n\n${warning}` : summary);
     if (family.ok) {
         return {
             conclusion: "success",
             reason: "dependabot",
             title: "Dependabot update",
-            summary: family.summary,
+            summary: withWarning(family.summary),
+        };
+    }
+    if (family.waitUntil !== undefined) {
+        return {
+            conclusion: "action_required",
+            reason: "cooling-down",
+            title: "Waiting for new versions to age",
+            summary: withWarning(`${family.why} The gate passes the pull request on its first scheduled run after ` +
+                `${utcMinute(family.waitUntil)}, if nothing else changes. A person with write access ` +
+                "can approve it sooner."),
         };
     }
     const why = facts.author === exports.DEPENDABOT_LOGIN ? ` ${family.why}` : "";
@@ -83685,7 +83724,7 @@ function decideGate(facts, policy) {
         conclusion: "action_required",
         reason: "needs-approval",
         title: "Waiting for an approval",
-        summary: `A person with write access, other than the author and committers, must approve the latest commit.${why}`,
+        summary: withWarning(`A person with write access, other than the author and committers, must approve the latest commit.${why}`),
     };
 }
 
@@ -83750,6 +83789,10 @@ const PRERELEASE = [
     /\.(alpha|beta|rc|pre|preview|dev|snapshot|canary|next)/i,
 ];
 const MAX_REASONS = 5;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+// The ecosystems whose publish time and provenance the gate looks up.
+const RELEASE_ECOSYSTEMS = new Set(["pip", "uv", "npm_and_yarn", "go_modules"]);
 function trimPunctuation(version) {
     return version.replace(/[.,]$/, "");
 }
@@ -83887,7 +83930,32 @@ function effectiveType(dep, settings) {
     }
     return type;
 }
-function evaluateOne(dep, policy) {
+/** A duration as whole hours under 2 days, else as whole days, and under an hour as such. */
+function elapsed(ms) {
+    const hours = Math.floor(ms / HOUR_MS);
+    // A clock behind the registry's makes the age negative.
+    if (hours < 1)
+        return "less than an hour";
+    if (hours < 48)
+        return hours === 1 ? "1 hour" : `${hours} hours`;
+    return `${Math.floor(ms / DAY_MS)} days`;
+}
+/** Why the new version lost the provenance or the source repository of the previous one, if it did. */
+function provenanceChange(dep) {
+    const before = dep.previousRelease;
+    const after = dep.released;
+    if (!before || !after)
+        return undefined;
+    if (before.provenance && !after.provenance) {
+        return `${dep.version} has no provenance, ${dep.previous} had it`;
+    }
+    if (before.sourceRepository && before.sourceRepository !== after.sourceRepository) {
+        const repository = after.sourceRepository ?? "an unknown repository";
+        return `${dep.version} was built from ${repository}, ${dep.previous} from ${before.sourceRepository}`;
+    }
+    return undefined;
+}
+function evaluateOne(dep, policy, now) {
     // A known malicious version waits for a person whatever the rules say.
     const malicious = dep.advisories?.filter(advisories_1.isMalicious) ?? [];
     if (malicious.length > 0) {
@@ -83931,17 +83999,40 @@ function evaluateOne(dep, policy) {
             return fail(`the compatibility score ${dep.compatibility}% is below ${settings.minCompatibility}%`);
         }
     }
+    const tracked = RELEASE_ECOSYSTEMS.has(dep.ecosystem);
+    if (tracked && settings.provenanceChange === "human") {
+        const change = provenanceChange(dep);
+        if (change)
+            return fail(change);
+    }
+    // Last, so a version that waits for its age passes once it is old enough.
+    if (tracked && settings.minReleaseAge > 0) {
+        const published = dep.released?.publishedAt;
+        if (published === undefined) {
+            if (settings.unknownReleaseAge === "human") {
+                return fail(`the publish time of ${dep.version} is unknown`);
+            }
+        }
+        else if (now - published < settings.minReleaseAge * DAY_MS) {
+            return {
+                ...fail(`${dep.version} was published ${elapsed(now - published)} ago, ` +
+                    `under the ${settings.minReleaseAge}-day minimum`),
+                waitUntil: published + settings.minReleaseAge * DAY_MS,
+            };
+        }
+    }
     const score = dep.compatibility === undefined ? "" : `, ${dep.compatibility}%`;
     return { note: `${type}${score}${via}` };
 }
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
  * of them pass. A pull request with more dependencies than the OSV check covers fails. A new
- * version that OSV lists as malicious fails whatever the rules say. A rule
- * with the action `human` beats every other rule. Otherwise the first matching rule decides, and
- * a dependency no rule matches follows the defaults.
+ * version that OSV lists as malicious fails whatever the rules say. A rule with the action
+ * `human` beats every other rule. Otherwise the first matching rule decides, and a dependency no
+ * rule matches follows the defaults. The release age counts to `now` and is checked last, so a
+ * verdict with `waitUntil` means every failing dependency is only too young.
  */
-function evaluateDependencies(dependencies, policy) {
+function evaluateDependencies(dependencies, policy, now = Date.now()) {
     if (dependencies.length === 0) {
         return { ok: false, why: "The commit lists no dependency metadata." };
     }
@@ -83952,14 +84043,18 @@ function evaluateDependencies(dependencies, policy) {
             why: `It updates ${dependencies.length} dependencies, more than the ${advisories_1.MAX_ADVISORY_QUERIES} that the OSV check covers.`,
         };
     }
-    const results = dependencies.map((dep) => ({ dep, result: evaluateOne(dep, policy) }));
+    const results = dependencies.map((dep) => ({ dep, result: evaluateOne(dep, policy, now) }));
     const failures = results.filter(({ result }) => result.reason);
     if (failures.length > 0) {
         const shown = failures
             .slice(0, MAX_REASONS)
             .map(({ dep, result }) => `\`${dep.name}\`: ${result.reason}.`);
         const more = failures.length > MAX_REASONS ? ` And ${failures.length - MAX_REASONS} more.` : "";
-        return { ok: false, why: `${shown.join(" ")}${more}` };
+        const why = `${shown.join(" ")}${more}`;
+        const waits = failures.map(({ result }) => result.waitUntil);
+        return waits.every((time) => time !== undefined)
+            ? { ok: false, why, waitUntil: Math.max(...waits) }
+            : { ok: false, why };
     }
     const list = results.map(({ dep, result }) => `\`${dep.name}\` (${result.note})`).join(", ");
     return { ok: true, summary: `Dependabot updates inside the policy: ${list}.` };
@@ -84111,6 +84206,7 @@ const compat_1 = __nccwpck_require__(2489);
 const decide_1 = __nccwpck_require__(5243);
 const dependabot_1 = __nccwpck_require__(5673);
 const go_visibility_1 = __nccwpck_require__(353);
+const releases_1 = __nccwpck_require__(5938);
 // The pull request commits and files endpoints stop listing at these counts.
 const MAX_COMMITS = 250;
 const MAX_FILES = 3000;
@@ -84224,9 +84320,11 @@ async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
     if (options.fetchCompatibility)
         dependencies = await (0, compat_1.addCompatibility)(dependencies);
     if (dependencies.length > 0) {
-        dependencies = await (0, advisories_1.addAdvisories)(dependencies, {
-            publicGoModules: (paths) => (0, go_visibility_1.publicModulePaths)(octokit, paths),
-        });
+        const publicGoModules = (paths) => (0, go_visibility_1.publicModulePaths)(octokit, paths);
+        dependencies = await (0, advisories_1.addAdvisories)(dependencies, { publicGoModules });
+        if (options.fetchReleases) {
+            dependencies = await (0, releases_1.addReleaseFacts)(dependencies, { publicGoModules });
+        }
     }
     const cache = new Map();
     const reviews = [];
@@ -87932,6 +88030,7 @@ const DEPENDENCY_TYPES = [
     "indirect",
 ];
 const DEFAULT_MAX_CHANGED_FILES = 10;
+const MAX_RELEASE_AGE_DAYS = 365;
 // Ecosystem names as they appear in Dependabot branches, `dependabot/<ecosystem>/...`. Only
 // npm_and_yarn, pip, uv, go_modules and github_actions were checked against real branches.
 const ECOSYSTEMS = [
@@ -87973,6 +88072,9 @@ exports.DEFAULT_SETTINGS = {
     unknownUpdateType: "derive",
     zeroMinorIsMajor: true,
     allowPrerelease: false,
+    minReleaseAge: 3,
+    unknownReleaseAge: "human",
+    provenanceChange: "human",
 };
 function isRecord(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -88014,6 +88116,9 @@ const SETTING_KEYS = [
     "unknown_update_type",
     "zero_minor_is_major",
     "allow_prerelease",
+    "min_release_age",
+    "unknown_release_age",
+    "provenance_change",
 ];
 /** Reads the setting keys of a record. Only the keys present end up in the result. */
 function parseSettings(where, raw) {
@@ -88043,6 +88148,24 @@ function parseSettings(where, raw) {
     }
     if (raw.unknown_update_type !== undefined) {
         settings.unknownUpdateType = enumValue(`${where}.unknown_update_type`, raw.unknown_update_type, ["derive", "human"]);
+    }
+    if (raw.min_release_age !== undefined) {
+        const days = raw.min_release_age;
+        if (typeof days !== "number" ||
+            !Number.isInteger(days) ||
+            days < 0 ||
+            days > MAX_RELEASE_AGE_DAYS) {
+            throw new Error(`${where}.min_release_age must be a whole number of days from 0 to ${MAX_RELEASE_AGE_DAYS}`);
+        }
+        settings.minReleaseAge = days;
+    }
+    for (const [key, field] of [
+        ["unknown_release_age", "unknownReleaseAge"],
+        ["provenance_change", "provenanceChange"],
+    ]) {
+        if (raw[key] !== undefined) {
+            settings[field] = enumValue(`${where}.${key}`, raw[key], ["human", "pass"]);
+        }
     }
     for (const [key, field] of [
         ["zero_minor_is_major", "zeroMinorIsMajor"],
@@ -88147,7 +88270,15 @@ function parseDependabot(raw) {
         return undefined;
     const usesCompatibility = defaults.minCompatibility > 0 ||
         rules.some((rule) => (rule.settings.minCompatibility ?? 0) > 0);
-    return { allowedPaths: paths, maxChangedFiles: limit, defaults, rules, usesCompatibility };
+    const usesReleaseFacts = [defaults, ...rules.map((rule) => rule.settings)].some((settings) => (settings.minReleaseAge ?? 0) > 0 || settings.provenanceChange === "human");
+    return {
+        allowedPaths: paths,
+        maxChangedFiles: limit,
+        defaults,
+        rules,
+        usesCompatibility,
+        usesReleaseFacts,
+    };
 }
 /**
  * True when the text holds only blank lines and comments. js-yaml throws on a document with no
@@ -88227,6 +88358,223 @@ function matchesDependency(name, pattern, ecosystem) {
         return matchesName(name, pattern);
     const normalize = (text) => text.toLowerCase().replace(/[-_.]+/g, "-");
     return matchesName(normalize(name), normalize(pattern));
+}
+
+
+/***/ }),
+
+/***/ 5938:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.resetReleaseBreakers = resetReleaseBreakers;
+exports.addReleaseFacts = addReleaseFacts;
+const core = __importStar(__nccwpck_require__(7484));
+const advisories_1 = __nccwpck_require__(8148);
+const npm_registry_1 = __nccwpck_require__(4185);
+const DEPS_DEV_URL = "https://api.deps.dev/v3/systems";
+const DEPS_DEV = "deps.dev";
+const NPM_REGISTRY = "the npm registry";
+const NPM_REGISTRY_URL = "https://registry.npmjs.org";
+// What the gate accepts from a registry before it goes into a check summary.
+const SOURCE_REPOSITORY = /^[a-z0-9.-]+(\/[a-z0-9._-]+)+$/;
+const NPM_USER = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$/;
+const TIMEOUT_MS = 10_000;
+const MAX_LOOKUPS = 50;
+const BATCH_SIZE = 10;
+const NPM_ECOSYSTEM = "npm_and_yarn";
+const GO_ECOSYSTEM = "go_modules";
+// Dependabot ecosystems and the deps.dev systems that hold their packages.
+const SYSTEMS = new Map([
+    ["pip", "pypi"],
+    ["uv", "pypi"],
+    ["npm_and_yarn", "npm"],
+    ["go_modules", "go"],
+]);
+// A host that fails this many requests in a row is skipped for the rest of the run, so a black
+// hole costs seconds on a sweep of many pull requests, not minutes.
+const MAX_CONSECUTIVE_FAILURES = 3;
+const failures = new Map();
+/** Forgets earlier failures. Only tests need it: a run is one process. */
+function resetReleaseBreakers() {
+    failures.clear();
+}
+/** Runs `request` unless its host is skipped. Returns undefined for a failure. */
+async function ask(host, what, request) {
+    if ((failures.get(host) ?? 0) >= MAX_CONSECUTIVE_FAILURES)
+        return undefined;
+    try {
+        const result = await request();
+        failures.set(host, 0);
+        return result;
+    }
+    catch (error) {
+        failures.set(host, (failures.get(host) ?? 0) + 1);
+        core.info(`No release facts for ${what}: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+    }
+}
+/** `https://github.com/Org/Repo.git` as `github.com/org/repo`, so two spellings compare equal. */
+function repositoryKey(url) {
+    return url
+        .toLowerCase()
+        .replace(/^[a-z+]+:\/\//, "")
+        .replace(/\.git$/, "")
+        .replace(/\/+$/, "");
+}
+/** The publish time and the first verified source repository of a deps.dev version body. */
+function readVersion(body) {
+    const version = (body ?? {});
+    const published = typeof version.publishedAt === "string" ? Date.parse(version.publishedAt) : NaN;
+    const claims = [version.attestations, version.slsaProvenances]
+        .flatMap((list) => (Array.isArray(list) ? list : []))
+        .filter((claim) => claim?.verified === true);
+    const repository = claims
+        .map((claim) => claim.sourceRepository)
+        .filter((value) => typeof value === "string")
+        .map(repositoryKey)
+        .find((key) => SOURCE_REPOSITORY.test(key));
+    return {
+        ...(Number.isFinite(published) ? { publishedAt: published } : {}),
+        provenance: claims.length > 0,
+        ...(repository ? { sourceRepository: repository } : {}),
+    };
+}
+async function depsDevVersion(dep, version, fetchFn) {
+    const system = SYSTEMS.get(dep.ecosystem);
+    return ask(DEPS_DEV, `${dep.name} ${version}`, async () => {
+        // Inside `ask`: a name with a lone surrogate makes the encoding throw.
+        const name = encodeURIComponent((0, advisories_1.bareName)(dep));
+        const key = encodeURIComponent((0, advisories_1.canonicalVersion)(dep.ecosystem, version));
+        const response = await fetchFn(`${DEPS_DEV_URL}/${system}/packages/${name}/versions/${key}`, {
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+            // The answer must come from deps.dev and nowhere else.
+            redirect: "error",
+        });
+        if (response.status === 404)
+            return undefined;
+        if (!response.ok)
+            throw new Error(`deps.dev answered with HTTP ${response.status}.`);
+        return readVersion(await response.json());
+    });
+}
+/**
+ * The npm user that published a version, from its registry manifest. Undefined, without a request,
+ * for a name or version npm doesn't allow, and for a version the registry doesn't know, a user
+ * name that isn't one, or a failure.
+ */
+async function npmPublisher(name, version, fetchFn) {
+    if (!(0, npm_registry_1.isPackageName)(name) || !(0, npm_registry_1.isPackageVersion)(version))
+        return undefined;
+    return ask(NPM_REGISTRY, `${name} ${version}`, async () => {
+        const url = `${NPM_REGISTRY_URL}/${name.replaceAll("/", "%2F")}/${encodeURIComponent(version)}`;
+        const response = await fetchFn(url, {
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+            redirect: "error",
+        });
+        // A package from another registry isn't on npm. That says nothing about the host.
+        if (response.status === 404)
+            return undefined;
+        if (!response.ok)
+            throw new Error(`The npm registry answered with HTTP ${response.status}.`);
+        const body = (await response.json());
+        if (body?.name !== name || body?.version !== version) {
+            throw new Error("The npm registry returned another package.");
+        }
+        const user = body._npmUser?.name;
+        return typeof user === "string" && NPM_USER.test(user) ? user : undefined;
+    });
+}
+async function versionFacts(dep, version, fetchFn) {
+    const [release, publisher] = await Promise.all([
+        depsDevVersion(dep, version, fetchFn),
+        dep.ecosystem === NPM_ECOSYSTEM ? npmPublisher(dep.name, version, fetchFn) : undefined,
+    ]);
+    return release && publisher ? { ...release, publisher } : release;
+}
+/**
+ * Returns copies of the dependencies with `released` set to what deps.dev says about the new
+ * version, and `previousRelease` about the previous one: the publish time and the verified
+ * provenance with its source repository. For npm, adds the npm user that published each version,
+ * from the npm registry. Looks up at most the first 50 bumps of pip, uv, npm and Go with a new
+ * version that it may send, in batches of 10. Sends a Go module only when `publicGoModules` names
+ * its path, and asks only about its new version, since Go modules have no provenance. A version
+ * that deps.dev doesn't know, or whose lookup fails, keeps its field unset. After 3 failed requests
+ * in a row to one host, asks that host nothing more in the run. Doesn't modify `dependencies` and
+ * never throws.
+ */
+async function addReleaseFacts(dependencies, options = {}) {
+    const fetchFn = options.fetchFn ?? fetch;
+    const result = dependencies.map((dep) => ({ ...dep }));
+    const supported = result.filter((dep) => dep.version && SYSTEMS.has(dep.ecosystem));
+    // The same Go paths as the OSV check, so the repository lookups come from its cache.
+    const goPaths = supported
+        .filter((dep) => dep.ecosystem === GO_ECOSYSTEM)
+        .slice(0, advisories_1.MAX_ADVISORY_QUERIES)
+        .map((dep) => dep.name);
+    let publicGo = new Set();
+    try {
+        if (goPaths.length > 0 && options.publicGoModules) {
+            publicGo = await options.publicGoModules(goPaths);
+        }
+    }
+    catch (error) {
+        core.info(`No release facts: ${error instanceof Error ? error.message : String(error)}`);
+        return result;
+    }
+    const looked = supported
+        .filter((dep) => dep.ecosystem !== GO_ECOSYSTEM || publicGo.has(dep.name))
+        .slice(0, MAX_LOOKUPS);
+    for (let start = 0; start < looked.length; start += BATCH_SIZE) {
+        await Promise.all(looked.slice(start, start + BATCH_SIZE).map(async (dep) => {
+            const [released, previousRelease] = await Promise.all([
+                versionFacts(dep, dep.version, fetchFn),
+                dep.previous && dep.ecosystem !== GO_ECOSYSTEM
+                    ? versionFacts(dep, dep.previous, fetchFn)
+                    : undefined,
+            ]);
+            if (released)
+                dep.released = released;
+            if (previousRelease)
+                dep.previousRelease = previousRelease;
+        }));
+    }
+    return result;
 }
 
 
@@ -88366,6 +88714,7 @@ async function gatePull(octokit, ref, enrollment, defaultBranch, number, queueSh
             throw new Error("The merge queue entry names no pull request.");
         const found = await (0, facts_1.collectFacts)(octokit, owner, repo, number, {
             fetchCompatibility: enrollment.policy.dependabot?.usesCompatibility === true,
+            fetchReleases: enrollment.policy.dependabot?.usesReleaseFacts === true,
         });
         sha = queueSha ?? found.facts.headSha;
         if (found.baseRef !== defaultBranch || found.state !== "open") {
@@ -88374,7 +88723,8 @@ async function gatePull(octokit, ref, enrollment, defaultBranch, number, queueSh
         }
         const decided = withPolicyNote((0, decide_1.decideGate)(found.facts, enrollment.policy), enrollment);
         // A merge queue entry fails at once: a pending check would hold the queue until its timeout.
-        const decision = !queueSha && decided.reason === "needs-approval" ? { ...decided, pending: true } : decided;
+        const waits = decided.reason === "needs-approval" || decided.reason === "cooling-down";
+        const decision = !queueSha && waits ? { ...decided, pending: true } : decided;
         // A push during the evaluation makes the result stale. The push triggers its own run.
         if (!queueSha && (await (0, facts_1.currentHead)(octokit, owner, repo, number)) !== found.facts.headSha) {
             core.info(`Skipping #${number}: the head moved during the evaluation.`);
@@ -90511,6 +90861,10 @@ const DEPENDABOT_LOGIN = "dependabot[bot]";
 function gatePasses(decision) {
     return decision?.conclusion === "success";
 }
+/** A pull request whose new versions only have to age passes on a later sweep without anyone. */
+function gateCoolsDown(decision) {
+    return decision?.reason === "cooling-down";
+}
 async function addDependabotReadyLabel(octokit, ctx) {
     core.info(`Dependabot PR #${ctx.prNumber} needs a person, adding "${ctx.inputs.readyLabel}" label`);
     try {
@@ -90528,13 +90882,15 @@ async function addDependabotReadyLabel(octokit, ctx) {
 /**
  * Routes a Dependabot pull request for review once the gate stops passing it, for example after a
  * person pushes to its branch or the scheduled sweep finds it blocked. At open, a pull request
- * that the gate passes is left unrouted.
+ * that the gate passes is left unrouted. A pull request that only waits for its new versions to age
+ * is never routed.
  */
 async function handleDependabotPush(octokit, ctx) {
     if (!ctx.teamsConfig.dependabot?.auto_label || ctx.author !== DEPENDABOT_LOGIN)
         return;
-    if (!ctx.gateDecision || gatePasses(ctx.gateDecision))
+    if (!ctx.gateDecision || gatePasses(ctx.gateDecision) || gateCoolsDown(ctx.gateDecision)) {
         return;
+    }
     const alreadyRouted = ctx.labels.some((name) => isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases));
     if (alreadyRouted)
         return;
@@ -90552,6 +90908,10 @@ async function handleOpened(octokit, ctx) {
     if (ctx.teamsConfig.dependabot?.auto_label && ctx.author === DEPENDABOT_LOGIN) {
         if (gatePasses(ctx.gateDecision)) {
             core.info(`Dependabot PR #${ctx.prNumber} passes the gate, so it is not routed for review`);
+            return;
+        }
+        if (gateCoolsDown(ctx.gateDecision)) {
+            core.info(`Dependabot PR #${ctx.prNumber} waits for its new versions to age, so it is not routed yet`);
             return;
         }
         await addDependabotReadyLabel(octokit, ctx);

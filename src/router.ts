@@ -19,6 +19,7 @@ import {
   findExistingComment,
   extractSlackRefs,
   postExternalComment,
+  postGateReason,
 } from "./comment";
 import { postJiraComment } from "./jira";
 import { extractMentions } from "./mentions";
@@ -695,13 +696,20 @@ export async function handleDependabotPush(
   const alreadyRouted = ctx.labels.some((name) =>
     isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases)
   );
-  if (alreadyRouted) return;
+  if (alreadyRouted) {
+    // A push can change the reason, so the comment follows it. The sweep writes only as it routes.
+    if (!ctx.unroutedOnly) {
+      await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
+    }
+    return;
+  }
   if (ctx.unroutedOnly) {
     const inReview = ctx.labels.some((name) => name.startsWith(`${ctx.inputs.needsReviewPrefix}:`));
     if (inReview) return;
     if (await findExistingComment(octokit, ctx.owner, ctx.repo, ctx.prNumber)) return;
   }
   await addDependabotReadyLabel(octokit, ctx);
+  await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
 }
 
 export async function handleOpened(octokit: Octokit, ctx: OpenedContext): Promise<void> {
@@ -727,6 +735,9 @@ export async function handleOpened(octokit: Octokit, ctx: OpenedContext): Promis
       return;
     }
     await addDependabotReadyLabel(octokit, ctx);
+    if (ctx.gateDecision) {
+      await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
+    }
     return;
   }
 

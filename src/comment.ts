@@ -2,6 +2,7 @@ import * as core from "@actions/core";
 import { OwnershipMap, Octokit } from "./types";
 import { humanizeSlug } from "./config";
 import { SlackMessageRef } from "./slack";
+import type { GateDecision } from "./gate/decide";
 import {
   EXTERNAL_COMMENT_MARKER,
   JIRA_COMMENT_MARKER,
@@ -257,4 +258,24 @@ export async function postExternalComment(
   message: string
 ): Promise<void> {
   await upsertWelcomeSection(octokit, owner, repo, prNumber, "external", message);
+}
+
+/** The welcome comment section that says why the gate sends a Dependabot update to a person. */
+export function buildGateReason(decision: GateDecision): string {
+  return [
+    "**Why this update needs a person**",
+    decision.summary,
+    "The details of the `Bouncer` check list the advisories and the package diff.",
+  ].join("\n\n");
+}
+
+/** Writes the gate's reason into the welcome comment, or updates it. Never throws. */
+export async function postGateReason(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  decision: GateDecision
+): Promise<void> {
+  await upsertWelcomeSection(octokit, owner, repo, prNumber, "gate", buildGateReason(decision));
 }

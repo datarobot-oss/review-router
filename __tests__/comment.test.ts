@@ -1,4 +1,5 @@
 import {
+  buildGateReason,
   buildOwnershipComment,
   upsertComment,
   embedSlackRefs,
@@ -131,6 +132,22 @@ describe("buildOwnershipComment", () => {
     );
     expect(comment).not.toContain("Labels will be removed automatically");
     expect(comment).toContain("Review requested from the teams above.");
+  });
+});
+
+describe("buildGateReason", () => {
+  it("states the gate's reasons and points to the check details", () => {
+    const reason = buildGateReason({
+      conclusion: "action_required",
+      reason: "needs-approval",
+      title: "Waiting for an approval",
+      summary:
+        "A person with write access, other than the author and committers, must approve the latest commit. `uuid`: the compatibility score 69% is below 70%.",
+    });
+
+    expect(reason).toBe(
+      "**Why this update needs a person**\n\nA person with write access, other than the author and committers, must approve the latest commit. `uuid`: the compatibility score 69% is below 70%.\n\nThe details of the `Bouncer` check list the advisories and the package diff."
+    );
   });
 });
 

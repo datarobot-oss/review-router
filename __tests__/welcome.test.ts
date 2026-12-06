@@ -33,6 +33,16 @@ describe("setWelcomeSection", () => {
     expect(externalFirst).toBe(jiraFirst);
   });
 
+  it("puts the gate section between the Jira card and the external message", () => {
+    const body = setWelcomeSection(
+      setWelcomeSection(setWelcomeSection("", "external", "E"), "gate", "G"),
+      "jira",
+      "J"
+    );
+    expect(body.indexOf("J")).toBeLessThan(body.indexOf("G"));
+    expect(body.indexOf("G")).toBeLessThan(body.indexOf("E"));
+  });
+
   it("replaces one section and leaves the other as it was", () => {
     const both = setWelcomeSection(setWelcomeSection("", "jira", "old"), "external", "keep me");
     const updated = setWelcomeSection(both, "jira", "new");
@@ -69,7 +79,7 @@ describe("upsertWelcomeSection", () => {
       paginate: jest.fn().mockResolvedValue(comments),
     };
   }
-  const call = (octokit: object, section: "jira" | "external", content: string) =>
+  const call = (octokit: object, section: "jira" | "gate" | "external", content: string) =>
     upsertWelcomeSection(octokit as never, "o", "r", 5, section, content);
 
   beforeEach(() => jest.clearAllMocks());
@@ -162,6 +172,16 @@ describe("upsertWelcomeSection", () => {
     await call(octokit, "jira", "J");
     expect(octokit.rest.issues.deleteComment).not.toHaveBeenCalled();
     expect(core.warning).toHaveBeenCalled();
+  });
+
+  it("rewrites the gate section when the reason changes", async () => {
+    const existing = setWelcomeSection(setWelcomeSection("", "jira", "J"), "gate", "old reason");
+    const octokit = fakeOctokit([{ id: 9, body: existing }]);
+    await call(octokit, "gate", "new reason");
+    const { body } = octokit.rest.issues.updateComment.mock.calls[0][0];
+    expect(body).toContain("new reason");
+    expect(body).not.toContain("old reason");
+    expect(body).toContain("J");
   });
 
   it("adds the external message once", async () => {

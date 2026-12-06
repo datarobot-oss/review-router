@@ -114,6 +114,7 @@ Most malicious versions on npm and PyPI are found and removed within days. A ver
 
 - A new version younger than `min_release_age` waits. The `Bouncer` result says when the version is old enough. The scheduled run passes the pull request after that time if nothing else holds it, so set a schedule (see [Add the workflows](#add-the-workflows)). The Review Router doesn't route a pull request that only waits for time. A person with write access can approve it sooner.
 - A new version without provenance, when the previous version had it, goes to a person. So does a new version whose provenance names another source repository than the previous version's, or a repository the gate can't read. Go modules have no provenance, so only their age counts.
+- deps.dev misses the provenance of some npm versions. When it lists none for an npm version, the gate reads the SLSA provenance statement that the npm registry holds for that exact version, and takes the source repository from it.
 - For npm, the gate also reads the npm user that published each version from the registry. When another user published the new version, the `Bouncer` summary shows a warning. The warning doesn't change the decision, because packages with several maintainers change publishers often.
 
 A rule with the action `pass` skips these checks, like the other settings. A package from a private index or registry has no publish time on deps.dev, so it goes to a person under `unknown_release_age: human`. Set `unknown_release_age: pass` in a rule for those names:

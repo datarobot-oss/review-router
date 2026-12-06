@@ -79,8 +79,12 @@ describe("upsertWelcomeSection", () => {
       paginate: jest.fn().mockResolvedValue(comments),
     };
   }
-  const call = (octokit: object, section: "jira" | "gate" | "external", content: string) =>
-    upsertWelcomeSection(octokit as never, "o", "r", 5, section, content);
+  const call = (
+    octokit: object,
+    section: "jira" | "gate" | "external",
+    content: string,
+    options?: { onlyIfPresent?: boolean }
+  ) => upsertWelcomeSection(octokit as never, "o", "r", 5, section, content, options);
 
   beforeEach(() => jest.clearAllMocks());
 
@@ -182,6 +186,26 @@ describe("upsertWelcomeSection", () => {
     expect(body).toContain("new reason");
     expect(body).not.toContain("old reason");
     expect(body).toContain("J");
+  });
+
+  it("writes nothing when asked to update a section the comment doesn't have", async () => {
+    const withoutGate = fakeOctokit([{ id: 9, body: setWelcomeSection("", "jira", "J") }]);
+    const withoutComment = fakeOctokit();
+
+    await call(withoutGate, "gate", "G", { onlyIfPresent: true });
+    await call(withoutComment, "gate", "G", { onlyIfPresent: true });
+
+    expect(withoutGate.rest.issues.updateComment).not.toHaveBeenCalled();
+    expect(withoutComment.rest.issues.createComment).not.toHaveBeenCalled();
+  });
+
+  it("updates a section it is asked to update only if present", async () => {
+    const existing = setWelcomeSection("", "gate", "old reason");
+    const octokit = fakeOctokit([{ id: 9, body: existing }]);
+
+    await call(octokit, "gate", "new reason", { onlyIfPresent: true });
+
+    expect(octokit.rest.issues.updateComment.mock.calls[0][0].body).toContain("new reason");
   });
 
   it("adds the external message once", async () => {

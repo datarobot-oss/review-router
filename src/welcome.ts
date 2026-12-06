@@ -50,7 +50,8 @@ export function setWelcomeSection(body: string, name: WelcomeSection, content: s
 
 /**
  * Writes one section of the welcome comment, which the Router posts only when a section has
- * something to say. Moves a legacy Jira comment into it. Never throws: a failure is a warning.
+ * something to say. With `onlyIfPresent`, only rewrites a section the comment already has. Moves
+ * a legacy Jira comment into it. Never throws: a failure is a warning.
  */
 export async function upsertWelcomeSection(
   octokit: Octokit,
@@ -58,7 +59,8 @@ export async function upsertWelcomeSection(
   repo: string,
   prNumber: number,
   name: WelcomeSection,
-  content: string
+  content: string,
+  options: { onlyIfPresent?: boolean } = {}
 ): Promise<void> {
   try {
     const comments = await octokit.paginate(octokit.rest.issues.listComments, {
@@ -78,6 +80,7 @@ export async function upsertWelcomeSection(
 
     const current = welcome?.body ?? "";
     const existing = readSections(current).get(name);
+    if (options.onlyIfPresent && existing === undefined) return;
     if (existing !== undefined && (!REPLACES_EXISTING[name] || existing === content)) {
       core.debug(`PR #${prNumber}: the ${name} section is up to date`);
     } else {

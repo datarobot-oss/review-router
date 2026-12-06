@@ -151,6 +151,21 @@ describe("buildGateReason", () => {
   });
 });
 
+describe("buildGateReason once the hold ended", () => {
+  it("says the gate no longer needs a person, with its current summary", () => {
+    const reason = buildGateReason({
+      conclusion: "action_required",
+      reason: "cooling-down",
+      title: "Waiting for new versions to age",
+      summary: "`boto3`: 1.44.19 was published 2 days ago, under the 3-day minimum.",
+    });
+
+    expect(reason).toBe(
+      "**The gate no longer needs a person for this update**\n\n`boto3`: 1.44.19 was published 2 days ago, under the 3-day minimum.\n\nThe details of the `Bouncer` check list the advisories and the package diff."
+    );
+  });
+});
+
 describe("paginated comment lookups", () => {
   it("updates the ownership comment when it's past the first page", async () => {
     const octokit = commentsOctokit(chatter, [{ id: 42, body: `${COMMENT_MARKER}\nold` }]);

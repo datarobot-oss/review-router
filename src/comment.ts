@@ -260,22 +260,40 @@ export async function postExternalComment(
   await upsertWelcomeSection(octokit, owner, repo, prNumber, "external", message);
 }
 
-/** The welcome comment section that says why the gate sends a Dependabot update to a person. */
+/**
+ * The welcome comment section that says why the gate sends a Dependabot update to a person, or,
+ * once the gate passes it or only waits for its versions to age, that it no longer does.
+ */
 export function buildGateReason(decision: GateDecision): string {
+  const held = decision.conclusion !== "success" && decision.reason !== "cooling-down";
   return [
-    "**Why this update needs a person**",
+    held
+      ? "**Why this update needs a person**"
+      : "**The gate no longer needs a person for this update**",
     decision.summary,
     "The details of the `Bouncer` check list the advisories and the package diff.",
   ].join("\n\n");
 }
 
-/** Writes the gate's reason into the welcome comment, or updates it. Never throws. */
+/**
+ * Writes the gate's reason into the welcome comment, or updates it. With `onlyIfPresent`, only
+ * rewrites a reason the comment already holds. Never throws.
+ */
 export async function postGateReason(
   octokit: Octokit,
   owner: string,
   repo: string,
   prNumber: number,
-  decision: GateDecision
+  decision: GateDecision,
+  options: { onlyIfPresent?: boolean } = {}
 ): Promise<void> {
-  await upsertWelcomeSection(octokit, owner, repo, prNumber, "gate", buildGateReason(decision));
+  await upsertWelcomeSection(
+    octokit,
+    owner,
+    repo,
+    prNumber,
+    "gate",
+    buildGateReason(decision),
+    options
+  );
 }

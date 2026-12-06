@@ -38,7 +38,7 @@ The family passes a pull request when all of these hold:
 
 An account that pushes to the Dependabot branch moves the pull request to the approval rule. That includes a person, a merge commit from the **Update branch** button, and an automation that commits to the branch, such as a CI job that rebuilds generated files.
 
-A pull request the family passes needs no reviewer, so the Review Router doesn't route it: no `Ready for Review` label, ownership comment, Slack message or reminder, even with `dependabot.auto_label` on. When a pull request opens or gets a push and the gate waits for a person, the Review Router adds the label and routes it as usual. Its welcome comment says why the gate waits, with the reasons from the `Bouncer` result, and a later push updates them. The scheduled run does the same for a pull request the gate stops passing without a push, such as after a policy change on the default branch, if nobody routed it before.
+A pull request the family passes needs no reviewer, so the Review Router doesn't route it: no `Ready for Review` label, ownership comment, Slack message or reminder, even with `dependabot.auto_label` on. When a pull request opens or gets a push and the gate waits for a person, the Review Router adds the label and routes it as usual. Its welcome comment says why the gate waits, with the reasons from the `Bouncer` result. A later push updates them, or says the hold ended once the gate passes it or only waits for its versions to age. The scheduled run does the same for a pull request the gate stops passing without a push, such as after a policy change on the default branch, if nobody routed it before.
 
 ## Enable the gate
 

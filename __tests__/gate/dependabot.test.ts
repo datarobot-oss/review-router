@@ -444,6 +444,26 @@ describe("evaluateDependencies with release facts", () => {
     expect(at({ released: undefined }, "  defaults:\n    unknown_release_age: pass").ok).toBe(true);
   });
 
+  it("passes a young version that fixes a vulnerability whose fix is younger than the minimum", () => {
+    const fix = { id: "GHSA-w3gc-668g-rf8f", fixedVersion: "6.0.1", fixedAt: NOW - 5 * HOUR };
+
+    const result = at({ released: young(5), fixes: [fix] });
+
+    expect(result).toEqual({
+      ok: true,
+      summary:
+        "Dependabot updates inside the policy: `pypdf` (patch, 90%, fixes GHSA-w3gc-668g-rf8f).",
+    });
+  });
+
+  it("waits for a young version whose fix has been out longer than the minimum", () => {
+    const fix = { id: "GHSA-w3gc-668g-rf8f", fixedVersion: "6.0.0.1", fixedAt: NOW - 80 * HOUR };
+
+    const result = at({ released: young(5), fixes: [fix] });
+
+    expect(result).toMatchObject({ ok: false, waitUntil: NOW - 5 * HOUR + 72 * HOUR });
+  });
+
   it("doesn't check the age when the minimum is 0", () => {
     expect(at({ released: young(1) }, "  defaults:\n    min_release_age: 0").ok).toBe(true);
   });

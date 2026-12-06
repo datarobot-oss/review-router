@@ -38,6 +38,16 @@ export interface VersionRelease {
   publisher?: string;
 }
 
+/** A known vulnerability of the previous version that the new version no longer has. */
+export interface VulnerabilityFix {
+  /** The OSV advisory ID. */
+  id: string;
+  /** The version that fixed it in the release line of the previous version. */
+  fixedVersion: string;
+  /** When that version was published, in milliseconds since the epoch. */
+  fixedAt: number;
+}
+
 /** One updated dependency of a Dependabot pull request. */
 export interface DependencyFacts {
   name: string;
@@ -57,6 +67,8 @@ export interface DependencyFacts {
   released?: VersionRelease;
   /** The previous version. Missing when it wasn't looked up or is unknown. */
   previousRelease?: VersionRelease;
+  /** The vulnerabilities this bump fixes whose fix the gate could date. Missing when none. */
+  fixes?: VulnerabilityFix[];
 }
 
 /**
@@ -319,6 +331,9 @@ function evaluateOne(
         return fail(`the publish time of ${dep.version} is unknown`);
       }
     } else if (now - published < settings.minReleaseAge * DAY_MS) {
+      // A fix younger than the minimum couldn't have been taken any sooner, so it doesn't wait.
+      const fresh = dep.fixes?.find((fix) => now - fix.fixedAt < settings.minReleaseAge * DAY_MS);
+      if (fresh) return { note: `${noteOf(dep, type, via)}, fixes ${fresh.id}` };
       return {
         ...fail(
           `${dep.version} was published ${elapsed(now - published)} ago, ` +
@@ -328,8 +343,13 @@ function evaluateOne(
       };
     }
   }
+  return { note: noteOf(dep, type, via) };
+}
+
+/** How a passing dependency appears in the summary: its update type, score and rule. */
+function noteOf(dep: DependencyFacts, type: UpdateType, via: string): string {
   const score = dep.compatibility === undefined ? "" : `, ${dep.compatibility}%`;
-  return { note: `${type}${score}${via}` };
+  return `${type}${score}${via}`;
 }
 
 /**

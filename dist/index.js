@@ -83551,13 +83551,28 @@ async function fetchCompatibility(dep, fetchFn = fetch) {
         return undefined;
     }
 }
-/** Adds the score to each dependency. Looks up at most 30, in small batches. */
-async function addCompatibility(dependencies, fetchFn) {
+const GO_ECOSYSTEM = "go_modules";
+/**
+ * Adds the score to each dependency. Looks up at most 30, in small batches. Sends a Go module
+ * only when `publicGoModules` names its path. A dependency that isn't looked up has no score.
+ */
+async function addCompatibility(dependencies, options = {}) {
     const result = dependencies.map((dep) => ({ ...dep }));
-    const looked = result.slice(0, MAX_LOOKUPS);
+    const candidates = result.slice(0, MAX_LOOKUPS);
+    const goPaths = candidates.filter((dep) => dep.ecosystem === GO_ECOSYSTEM).map((dep) => dep.name);
+    let publicGo = new Set();
+    if (goPaths.length > 0 && options.publicGoModules) {
+        try {
+            publicGo = await options.publicGoModules(goPaths);
+        }
+        catch (error) {
+            core.info(`No compatibility score for Go modules: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    const looked = candidates.filter((dep) => dep.ecosystem !== GO_ECOSYSTEM || publicGo.has(dep.name));
     for (let start = 0; start < looked.length; start += BATCH_SIZE) {
         const batch = looked.slice(start, start + BATCH_SIZE);
-        const scores = await Promise.all(batch.map((dep) => fetchCompatibility(dep, fetchFn)));
+        const scores = await Promise.all(batch.map((dep) => fetchCompatibility(dep, options.fetchFn)));
         batch.forEach((dep, index) => {
             dep.compatibility = scores[index];
         });
@@ -84317,10 +84332,11 @@ async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
     let dependencies = pr.user?.login === decide_1.DEPENDABOT_LOGIN
         ? (0, dependabot_1.parseDependencies)(commits.map((commit) => commit.message), pr.head.ref.split("/")[1] ?? "")
         : [];
-    if (options.fetchCompatibility)
-        dependencies = await (0, compat_1.addCompatibility)(dependencies);
+    const publicGoModules = (paths) => (0, go_visibility_1.publicModulePaths)(octokit, paths);
+    if (options.fetchCompatibility) {
+        dependencies = await (0, compat_1.addCompatibility)(dependencies, { publicGoModules });
+    }
     if (dependencies.length > 0) {
-        const publicGoModules = (paths) => (0, go_visibility_1.publicModulePaths)(octokit, paths);
         dependencies = await (0, advisories_1.addAdvisories)(dependencies, { publicGoModules });
         if (options.fetchReleases) {
             dependencies = await (0, releases_1.addReleaseFacts)(dependencies, { publicGoModules });

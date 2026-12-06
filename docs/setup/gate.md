@@ -200,7 +200,7 @@ The gate builds the diff after it posts a new result, so the diff never delays t
 
 ### Review Router workflow
 
-The Review Router posts no `Bouncer` result and needs no gate trigger. For a Dependabot pull request it reads the gate's decision, without posting it, to decide whether the pull request needs a reviewer. The gate reads the repository activity feed, so the Review Router App needs the **Contents: read** permission.
+The Review Router posts no `Bouncer` result and needs no gate trigger. Run it next to the gate: in a repository that runs only the gate, a Dependabot pull request that waits for a person shows only a pending check, with no label, routing or Slack message. For a Dependabot pull request it reads the gate's decision, without posting it, to decide whether the pull request needs a reviewer. The gate reads the repository activity feed, so the Review Router App needs the **Contents: read** permission.
 
 The Gate App workflows that post the result are in [Run the gate under its own App](#run-the-gate-under-its-own-app).
 

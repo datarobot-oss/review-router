@@ -82672,6 +82672,8 @@ exports.embedNudgeMarker = embedNudgeMarker;
 exports.findExistingComment = findExistingComment;
 exports.upsertComment = upsertComment;
 exports.postExternalComment = postExternalComment;
+exports.buildGateReason = buildGateReason;
+exports.postGateReason = postGateReason;
 const core = __importStar(__nccwpck_require__(7484));
 const config_1 = __nccwpck_require__(2973);
 const welcome_1 = __nccwpck_require__(6607);
@@ -82857,6 +82859,27 @@ async function upsertComment(octokit, owner, repo, prNumber, body, existingComme
 /** Adds the org's message for external contributors to the welcome comment, once. */
 async function postExternalComment(octokit, owner, repo, prNumber, message) {
     await (0, welcome_1.upsertWelcomeSection)(octokit, owner, repo, prNumber, "external", message);
+}
+/**
+ * The welcome comment section that says why the gate sends a Dependabot update to a person, or,
+ * once the gate passes it or only waits for its versions to age, that it no longer does.
+ */
+function buildGateReason(decision) {
+    const held = decision.conclusion !== "success" && decision.reason !== "cooling-down";
+    return [
+        held
+            ? "**Why this update needs a person**"
+            : "**The gate no longer needs a person for this update**",
+        decision.summary,
+        "The details of the `Bouncer` check list the advisories and the package diff.",
+    ].join("\n\n");
+}
+/**
+ * Writes the gate's reason into the welcome comment, or updates it. With `onlyIfPresent`, only
+ * rewrites a reason the comment already holds. Never throws.
+ */
+async function postGateReason(octokit, owner, repo, prNumber, decision, options = {}) {
+    await (0, welcome_1.upsertWelcomeSection)(octokit, owner, repo, prNumber, "gate", buildGateReason(decision), options);
 }
 
 
@@ -90951,17 +90974,31 @@ async function addDependabotReadyLabel(octokit, ctx) {
  * Routes a Dependabot pull request for review once the gate stops passing it, for example after a
  * person pushes to its branch or the scheduled sweep finds it blocked. At open, a pull request
  * that the gate passes is left unrouted. A pull request that only waits for its new versions to age
- * is never routed.
+ * is never routed. A push writes the gate's current reason into the welcome comment of a routed
+ * pull request, and says the hold ended once the gate passes it or only waits for age.
  */
 async function handleDependabotPush(octokit, ctx) {
     if (!ctx.teamsConfig.dependabot?.auto_label || ctx.author !== DEPENDABOT_LOGIN)
         return;
-    if (!ctx.gateDecision || gatePasses(ctx.gateDecision) || gateCoolsDown(ctx.gateDecision)) {
+    if (!ctx.gateDecision)
+        return;
+    const alreadyRouted = ctx.labels.some((name) => isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases));
+    if (gatePasses(ctx.gateDecision) || gateCoolsDown(ctx.gateDecision)) {
+        // A reviewer may still read the reason that routed it, so say that the hold ended.
+        if (alreadyRouted && !ctx.unroutedOnly) {
+            await (0, comment_1.postGateReason)(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision, {
+                onlyIfPresent: true,
+            });
+        }
         return;
     }
-    const alreadyRouted = ctx.labels.some((name) => isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases));
-    if (alreadyRouted)
+    if (alreadyRouted) {
+        // A push can change the reason, so the comment follows it. The sweep writes only as it routes.
+        if (!ctx.unroutedOnly) {
+            await (0, comment_1.postGateReason)(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
+        }
         return;
+    }
     if (ctx.unroutedOnly) {
         const inReview = ctx.labels.some((name) => name.startsWith(`${ctx.inputs.needsReviewPrefix}:`));
         if (inReview)
@@ -90970,6 +91007,7 @@ async function handleDependabotPush(octokit, ctx) {
             return;
     }
     await addDependabotReadyLabel(octokit, ctx);
+    await (0, comment_1.postGateReason)(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
 }
 async function handleOpened(octokit, ctx) {
     await (0, jira_1.postJiraComment)(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.prTitle, ctx.teamsConfig.jira, ctx.inputs.jiraToken);
@@ -90983,6 +91021,9 @@ async function handleOpened(octokit, ctx) {
             return;
         }
         await addDependabotReadyLabel(octokit, ctx);
+        if (ctx.gateDecision) {
+            await (0, comment_1.postGateReason)(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
+        }
         return;
     }
     if (!ctx.teamsConfig.external_contributors?.auto_label) {
@@ -92130,15 +92171,22 @@ exports.JIRA_COMMENT_MARKER = "<!-- review-router-jira -->";
 exports.EXTERNAL_COMMENT_MARKER = "<!-- review-router-external -->";
 exports.WELCOME_DOCS_URL = "https://github.com/datarobot-oss/review-router#readme";
 /** The order of the sections in the comment. */
-const SECTION_ORDER = ["jira", "external"];
-/** The Jira card is rewritten when its text differs. An external message is posted once. */
-const REPLACES_EXISTING = { jira: true, external: false };
+const SECTION_ORDER = ["jira", "gate", "external"];
+/**
+ * The Jira card and the gate's reason are rewritten when their text differs. An external message
+ * is posted once.
+ */
+const REPLACES_EXISTING = {
+    jira: true,
+    gate: true,
+    external: false,
+};
 const LEGACY_MARKER = {
     jira: exports.JIRA_COMMENT_MARKER,
     external: exports.EXTERNAL_COMMENT_MARKER,
 };
 const FOOTER = `<sub>[How Review Router works](${exports.WELCOME_DOCS_URL})</sub>`;
-const SECTION_PATTERN = /<!-- rr:section:(jira|external) -->\n([\s\S]*?)\n<!-- \/rr:section:\1 -->/g;
+const SECTION_PATTERN = /<!-- rr:section:(jira|gate|external) -->\n([\s\S]*?)\n<!-- \/rr:section:\1 -->/g;
 function readSections(body) {
     const sections = new Map();
     // GitHub returns CRLF line endings for a comment that was edited in the web UI.
@@ -92156,9 +92204,10 @@ function setWelcomeSection(body, name, content) {
 }
 /**
  * Writes one section of the welcome comment, which the Router posts only when a section has
- * something to say. Moves a legacy Jira comment into it. Never throws: a failure is a warning.
+ * something to say. With `onlyIfPresent`, only rewrites a section the comment already has. Moves
+ * a legacy Jira comment into it. Never throws: a failure is a warning.
  */
-async function upsertWelcomeSection(octokit, owner, repo, prNumber, name, content) {
+async function upsertWelcomeSection(octokit, owner, repo, prNumber, name, content, options = {}) {
     try {
         const comments = await octokit.paginate(octokit.rest.issues.listComments, {
             owner,
@@ -92167,13 +92216,16 @@ async function upsertWelcomeSection(octokit, owner, repo, prNumber, name, conten
             per_page: 100,
         });
         const welcome = comments.find((c) => c.body?.includes(exports.WELCOME_MARKER));
-        const legacy = comments.find((c) => c.body?.includes(LEGACY_MARKER[name]));
+        const legacyMarker = LEGACY_MARKER[name];
+        const legacy = legacyMarker ? comments.find((c) => c.body?.includes(legacyMarker)) : undefined;
         if (legacy && !REPLACES_EXISTING[name]) {
             core.info(`The ${name} comment already exists on PR #${prNumber}, skipping`);
             return;
         }
         const current = welcome?.body ?? "";
         const existing = readSections(current).get(name);
+        if (options.onlyIfPresent && existing === undefined)
+            return;
         if (existing !== undefined && (!REPLACES_EXISTING[name] || existing === content)) {
             core.debug(`PR #${prNumber}: the ${name} section is up to date`);
         }

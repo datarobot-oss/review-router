@@ -7,19 +7,26 @@ export const JIRA_COMMENT_MARKER = "<!-- review-router-jira -->";
 export const EXTERNAL_COMMENT_MARKER = "<!-- review-router-external -->";
 export const WELCOME_DOCS_URL = "https://github.com/datarobot-oss/review-router#readme";
 
-export type WelcomeSection = "jira" | "external";
+export type WelcomeSection = "jira" | "gate" | "external";
 
 /** The order of the sections in the comment. */
-const SECTION_ORDER: WelcomeSection[] = ["jira", "external"];
-/** The Jira card is rewritten when its text differs. An external message is posted once. */
-const REPLACES_EXISTING: Record<WelcomeSection, boolean> = { jira: true, external: false };
-const LEGACY_MARKER: Record<WelcomeSection, string> = {
+const SECTION_ORDER: WelcomeSection[] = ["jira", "gate", "external"];
+/**
+ * The Jira card and the gate's reason are rewritten when their text differs. An external message
+ * is posted once.
+ */
+const REPLACES_EXISTING: Record<WelcomeSection, boolean> = {
+  jira: true,
+  gate: true,
+  external: false,
+};
+const LEGACY_MARKER: Partial<Record<WelcomeSection, string>> = {
   jira: JIRA_COMMENT_MARKER,
   external: EXTERNAL_COMMENT_MARKER,
 };
 const FOOTER = `<sub>[How Review Router works](${WELCOME_DOCS_URL})</sub>`;
 const SECTION_PATTERN =
-  /<!-- rr:section:(jira|external) -->\n([\s\S]*?)\n<!-- \/rr:section:\1 -->/g;
+  /<!-- rr:section:(jira|gate|external) -->\n([\s\S]*?)\n<!-- \/rr:section:\1 -->/g;
 
 function readSections(body: string): Map<WelcomeSection, string> {
   const sections = new Map<WelcomeSection, string>();
@@ -43,7 +50,8 @@ export function setWelcomeSection(body: string, name: WelcomeSection, content: s
 
 /**
  * Writes one section of the welcome comment, which the Router posts only when a section has
- * something to say. Moves a legacy Jira comment into it. Never throws: a failure is a warning.
+ * something to say. With `onlyIfPresent`, only rewrites a section the comment already has. Moves
+ * a legacy Jira comment into it. Never throws: a failure is a warning.
  */
 export async function upsertWelcomeSection(
   octokit: Octokit,
@@ -51,7 +59,8 @@ export async function upsertWelcomeSection(
   repo: string,
   prNumber: number,
   name: WelcomeSection,
-  content: string
+  content: string,
+  options: { onlyIfPresent?: boolean } = {}
 ): Promise<void> {
   try {
     const comments = await octokit.paginate(octokit.rest.issues.listComments, {
@@ -61,7 +70,8 @@ export async function upsertWelcomeSection(
       per_page: 100,
     });
     const welcome = comments.find((c) => c.body?.includes(WELCOME_MARKER));
-    const legacy = comments.find((c) => c.body?.includes(LEGACY_MARKER[name]));
+    const legacyMarker = LEGACY_MARKER[name];
+    const legacy = legacyMarker ? comments.find((c) => c.body?.includes(legacyMarker)) : undefined;
 
     if (legacy && !REPLACES_EXISTING[name]) {
       core.info(`The ${name} comment already exists on PR #${prNumber}, skipping`);
@@ -70,6 +80,7 @@ export async function upsertWelcomeSection(
 
     const current = welcome?.body ?? "";
     const existing = readSections(current).get(name);
+    if (options.onlyIfPresent && existing === undefined) return;
     if (existing !== undefined && (!REPLACES_EXISTING[name] || existing === content)) {
       core.debug(`PR #${prNumber}: the ${name} section is up to date`);
     } else {

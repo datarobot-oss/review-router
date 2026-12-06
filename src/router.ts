@@ -19,6 +19,7 @@ import {
   findExistingComment,
   extractSlackRefs,
   postExternalComment,
+  postGateReason,
 } from "./comment";
 import { postJiraComment } from "./jira";
 import { extractMentions } from "./mentions";
@@ -682,26 +683,41 @@ export interface DependabotPushContext {
  * Routes a Dependabot pull request for review once the gate stops passing it, for example after a
  * person pushes to its branch or the scheduled sweep finds it blocked. At open, a pull request
  * that the gate passes is left unrouted. A pull request that only waits for its new versions to age
- * is never routed.
+ * is never routed. A push writes the gate's current reason into the welcome comment of a routed
+ * pull request, and says the hold ended once the gate passes it or only waits for age.
  */
 export async function handleDependabotPush(
   octokit: Octokit,
   ctx: DependabotPushContext
 ): Promise<void> {
   if (!ctx.teamsConfig.dependabot?.auto_label || ctx.author !== DEPENDABOT_LOGIN) return;
-  if (!ctx.gateDecision || gatePasses(ctx.gateDecision) || gateCoolsDown(ctx.gateDecision)) {
-    return;
-  }
+  if (!ctx.gateDecision) return;
   const alreadyRouted = ctx.labels.some((name) =>
     isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases)
   );
-  if (alreadyRouted) return;
+  if (gatePasses(ctx.gateDecision) || gateCoolsDown(ctx.gateDecision)) {
+    // A reviewer may still read the reason that routed it, so say that the hold ended.
+    if (alreadyRouted && !ctx.unroutedOnly) {
+      await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision, {
+        onlyIfPresent: true,
+      });
+    }
+    return;
+  }
+  if (alreadyRouted) {
+    // A push can change the reason, so the comment follows it. The sweep writes only as it routes.
+    if (!ctx.unroutedOnly) {
+      await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
+    }
+    return;
+  }
   if (ctx.unroutedOnly) {
     const inReview = ctx.labels.some((name) => name.startsWith(`${ctx.inputs.needsReviewPrefix}:`));
     if (inReview) return;
     if (await findExistingComment(octokit, ctx.owner, ctx.repo, ctx.prNumber)) return;
   }
   await addDependabotReadyLabel(octokit, ctx);
+  await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
 }
 
 export async function handleOpened(octokit: Octokit, ctx: OpenedContext): Promise<void> {
@@ -727,6 +743,9 @@ export async function handleOpened(octokit: Octokit, ctx: OpenedContext): Promis
       return;
     }
     await addDependabotReadyLabel(octokit, ctx);
+    if (ctx.gateDecision) {
+      await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
+    }
     return;
   }
 

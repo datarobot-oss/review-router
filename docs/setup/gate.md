@@ -38,7 +38,7 @@ The family passes a pull request when all of these hold:
 
 An account that pushes to the Dependabot branch moves the pull request to the approval rule. That includes a person, a merge commit from the **Update branch** button, and an automation that commits to the branch, such as a CI job that rebuilds generated files.
 
-A pull request the family passes needs no reviewer, so the Review Router doesn't route it: no `Ready for Review` label, ownership comment, Slack message or reminder, even with `dependabot.auto_label` on. When a pull request opens or gets a push and the gate waits for a person, the Review Router adds the label and routes it as usual. The scheduled run does the same for a pull request the gate stops passing without a push, such as after a policy change on the default branch, if nobody routed it before.
+A pull request the family passes needs no reviewer, so the Review Router doesn't route it: no `Ready for Review` label, ownership comment, Slack message or reminder, even with `dependabot.auto_label` on. When a pull request opens or gets a push and the gate waits for a person, the Review Router adds the label and routes it as usual. Its welcome comment says why the gate waits, with the reasons from the `Bouncer` result. A later push updates them, or says the hold ended once the gate passes it or only waits for its versions to age. The scheduled run does the same for a pull request the gate stops passing without a push, such as after a policy change on the default branch, if nobody routed it before.
 
 ## Enable the gate
 
@@ -201,7 +201,7 @@ The gate builds the diff after it posts a new result, so the diff never delays t
 
 ### Review Router workflow
 
-The Review Router posts no `Bouncer` result and needs no gate trigger. For a Dependabot pull request it reads the gate's decision, without posting it, to decide whether the pull request needs a reviewer. The gate reads the repository activity feed, so the Review Router App needs the **Contents: read** permission.
+The Review Router posts no `Bouncer` result and needs no gate trigger. Run it next to the gate: in a repository that runs only the gate, a Dependabot pull request that waits for a person shows only a pending check, with no label, routing or Slack message. For a Dependabot pull request it reads the gate's decision, without posting it, to decide whether the pull request needs a reviewer. The gate reads the repository activity feed, so the Review Router App needs the **Contents: read** permission.
 
 The Gate App workflows that post the result are in [Run the gate under its own App](#run-the-gate-under-its-own-app).
 

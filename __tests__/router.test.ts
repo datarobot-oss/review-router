@@ -3311,6 +3311,18 @@ describe("routing a Dependabot pull request by the gate's decision", () => {
       expect(mockOctokit.rest.issues.addLabels).toHaveBeenCalledWith(readyLabelAdded);
     });
 
+    it("says why the gate waits for a person", async () => {
+      await opened("dependabot[bot]", waits);
+      expect(comment.postGateReason).toHaveBeenCalledWith(mockOctokit, "org", "repo", 42, waits);
+    });
+
+    it("says nothing when the gate passes it, waits for versions to age, or isn't there", async () => {
+      await opened("dependabot[bot]", passes);
+      await opened("dependabot[bot]", coolsDown);
+      await opened("dependabot[bot]", null);
+      expect(comment.postGateReason).not.toHaveBeenCalled();
+    });
+
     it("adds no label while the gate waits for new versions to age", async () => {
       await opened("dependabot[bot]", coolsDown);
       expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
@@ -3358,6 +3370,38 @@ describe("routing a Dependabot pull request by the gate's decision", () => {
       expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
     });
 
+    it("says why the gate waits for a person, also when the pull request was routed before", async () => {
+      await pushed();
+      await pushed({ labels: ["dependencies", "Ready for Review"] });
+      expect(comment.postGateReason).toHaveBeenCalledTimes(2);
+      expect(comment.postGateReason).toHaveBeenCalledWith(mockOctokit, "org", "repo", 42, waits);
+    });
+
+    it("says nothing while the gate passes it or waits for versions to age", async () => {
+      await pushed({ gateDecision: passes });
+      await pushed({ gateDecision: coolsDown });
+      expect(comment.postGateReason).not.toHaveBeenCalled();
+    });
+
+    it("rewrites the reason of a routed pull request once the gate passes or only waits for age", async () => {
+      const routed = ["dependencies", "Ready for Review"];
+
+      await pushed({ labels: routed, gateDecision: passes });
+      await pushed({ labels: routed, gateDecision: coolsDown });
+
+      expect(comment.postGateReason).toHaveBeenCalledWith(mockOctokit, "org", "repo", 42, passes, {
+        onlyIfPresent: true,
+      });
+      expect(comment.postGateReason).toHaveBeenCalledWith(
+        mockOctokit,
+        "org",
+        "repo",
+        42,
+        coolsDown,
+        { onlyIfPresent: true }
+      );
+    });
+
     it("counts an alias of the ready label as already routed", async () => {
       const aliased = { ...config, ready_label_aliases: ["00 - Ready for Review"] };
       await pushed({ labels: ["00 - Ready for Review"], teamsConfig: aliased });
@@ -3399,6 +3443,17 @@ describe("routing a Dependabot pull request by the gate's decision", () => {
       (comment.findExistingComment as jest.Mock).mockResolvedValue({ id: 1, body: "x" });
       await swept();
       expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
+    });
+
+    it("leaves the reason alone when the gate passes a routed pull request", async () => {
+      await swept({ labels: ["Ready for Review"], gateDecision: passes });
+      expect(comment.postGateReason).not.toHaveBeenCalled();
+    });
+
+    it("says why only when it routes the pull request", async () => {
+      await swept();
+      await swept({ labels: ["Ready for Review"] });
+      expect(comment.postGateReason).toHaveBeenCalledTimes(1);
     });
 
     it("adds nothing while a team's review label is on it", async () => {

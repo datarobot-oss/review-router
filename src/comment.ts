@@ -2,6 +2,7 @@ import * as core from "@actions/core";
 import { OwnershipMap, Octokit } from "./types";
 import { humanizeSlug } from "./config";
 import { SlackMessageRef } from "./slack";
+import type { GateDecision } from "./gate/decide";
 import {
   EXTERNAL_COMMENT_MARKER,
   JIRA_COMMENT_MARKER,
@@ -257,4 +258,42 @@ export async function postExternalComment(
   message: string
 ): Promise<void> {
   await upsertWelcomeSection(octokit, owner, repo, prNumber, "external", message);
+}
+
+/**
+ * The welcome comment section that says why the gate sends a Dependabot update to a person, or,
+ * once the gate passes it or only waits for its versions to age, that it no longer does.
+ */
+export function buildGateReason(decision: GateDecision): string {
+  const held = decision.conclusion !== "success" && decision.reason !== "cooling-down";
+  return [
+    held
+      ? "**Why this update needs a person**"
+      : "**The gate no longer needs a person for this update**",
+    decision.summary,
+    "The details of the `Bouncer` check list the advisories and the package diff.",
+  ].join("\n\n");
+}
+
+/**
+ * Writes the gate's reason into the welcome comment, or updates it. With `onlyIfPresent`, only
+ * rewrites a reason the comment already holds. Never throws.
+ */
+export async function postGateReason(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  decision: GateDecision,
+  options: { onlyIfPresent?: boolean } = {}
+): Promise<void> {
+  await upsertWelcomeSection(
+    octokit,
+    owner,
+    repo,
+    prNumber,
+    "gate",
+    buildGateReason(decision),
+    options
+  );
 }

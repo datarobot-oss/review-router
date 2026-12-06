@@ -145,7 +145,7 @@ describe("addCompatibility", () => {
       text: async () =>
         svg(new URL(url).searchParams.get("dependency-name") === "a" ? "90%" : "75%"),
     }));
-    const result = await addCompatibility([dep({ name: "a" }), dep({ name: "b" })], fetchFn);
+    const result = await addCompatibility([dep({ name: "a" }), dep({ name: "b" })], { fetchFn });
     expect(result.map((d) => [d.name, d.compatibility])).toEqual([
       ["a", 90],
       ["b", 75],
@@ -157,20 +157,63 @@ describe("addCompatibility", () => {
       .fn()
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce({ ok: true, text: async () => svg("90%") });
-    const result = await addCompatibility([dep({ name: "a" }), dep({ name: "b" })], fetchFn);
+    const result = await addCompatibility([dep({ name: "a" }), dep({ name: "b" })], { fetchFn });
     expect(result.map((d) => d.compatibility)).toEqual([undefined, 90]);
   });
 
   it("looks up at most 30 dependencies and leaves the rest without a score", async () => {
     const fetchFn = respond(svg("90%"));
     const many = Array.from({ length: 35 }, (_, i) => dep({ name: `p${i}` }));
-    const result = await addCompatibility(many, fetchFn);
+    const result = await addCompatibility(many, { fetchFn });
     expect(fetchFn).toHaveBeenCalledTimes(30);
     expect(result.filter((d) => d.compatibility === 90)).toHaveLength(30);
     expect(result[34].compatibility).toBeUndefined();
   });
 
   it("returns an empty list for no dependency", async () => {
-    expect(await addCompatibility([], respond(svg("90%")))).toEqual([]);
+    expect(await addCompatibility([], { fetchFn: respond(svg("90%")) })).toEqual([]);
+  });
+
+  it("sends a Go module only when publicGoModules names its path", async () => {
+    const fetchFn = respond(svg("90%"));
+    const publicGoModules = jest.fn(async (_paths: string[]) => new Set(["github.com/acme/open"]));
+    const deps = [
+      dep({ name: "github.com/acme/open", ecosystem: "go_modules" }),
+      dep({ name: "github.com/acme/secret", ecosystem: "go_modules" }),
+      dep({ name: "pypdf" }),
+    ];
+
+    const result = await addCompatibility(deps, { fetchFn, publicGoModules });
+
+    const sent = fetchFn.mock.calls.map(([url]) =>
+      new URL(url).searchParams.get("dependency-name")
+    );
+    expect(sent).toEqual(["github.com/acme/open", "pypdf"]);
+    expect(publicGoModules).toHaveBeenCalledWith([
+      "github.com/acme/open",
+      "github.com/acme/secret",
+    ]);
+    expect(result.map((d) => d.compatibility)).toEqual([90, undefined, 90]);
+  });
+
+  it("sends no Go module without publicGoModules", async () => {
+    const fetchFn = respond(svg("90%"));
+
+    await addCompatibility([dep({ name: "github.com/acme/open", ecosystem: "go_modules" })], {
+      fetchFn,
+    });
+
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("sends no Go module when the visibility lookup fails, and scores the others", async () => {
+    const fetchFn = respond(svg("90%"));
+    const publicGoModules = jest.fn().mockRejectedValue(new Error("GitHub is down"));
+    const deps = [dep({ name: "github.com/acme/open", ecosystem: "go_modules" }), dep()];
+
+    const result = await addCompatibility(deps, { fetchFn, publicGoModules });
+
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(result.map((d) => d.compatibility)).toEqual([undefined, 90]);
   });
 });

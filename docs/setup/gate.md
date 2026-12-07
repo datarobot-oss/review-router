@@ -120,7 +120,7 @@ Dependabot updates an action by changing the `uses:` lines that name it. A chang
 
 Any other change under `.github/` goes to a person.
 
-GitHub owns the `actions` and `github` organizations, and their actions already run as part of the runner's trust boundary. This policy passes their major updates too, and keeps patch and minor updates for other actions:
+GitHub owns the `actions` and `github` organizations, and their actions already run as part of the runner's trust boundary. In this policy, rules allow their major updates, and other actions keep patch and minor updates:
 
 ```yaml
 dependabot:
@@ -134,7 +134,7 @@ dependabot:
       update_types: [patch, minor, major]
 ```
 
-The gate doesn't look up when an action was published, so an action follows `unknown_release_age` while `min_release_age` is above 0.
+The gate doesn't look up when an action was published. With the default `min_release_age` of 3 and `unknown_release_age` of `human`, this policy sends every action to a person. To pass actions without an age check, set `min_release_age: 0` in the defaults.
 
 ### Release age and provenance
 

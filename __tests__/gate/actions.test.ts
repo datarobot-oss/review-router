@@ -63,6 +63,24 @@ describe("swapsOnlyRefs", () => {
     expect(swapsOnlyRefs(change, ["actions/checkout"])).toBe(false);
   });
 
+  it("refuses an action whose name only starts with an updated one", () => {
+    const change = swap(
+      `      - uses: actions/checkout-evil@${OLD}`,
+      `      - uses: actions/checkout-evil@${NEW}`
+    );
+
+    expect(swapsOnlyRefs(change, ["actions/checkout"])).toBe(false);
+  });
+
+  it("matches the updated action without regard to case", () => {
+    const change = swap(
+      `      - uses: Actions/Checkout@${OLD}`,
+      `      - uses: Actions/Checkout@${NEW}`
+    );
+
+    expect(swapsOnlyRefs(change, ["actions/checkout"])).toBe(true);
+  });
+
   it("refuses a swap to an action of another name", () => {
     const change = swap(
       `      - uses: actions/checkout@${OLD}`,
@@ -112,6 +130,13 @@ describe("swapsOnlyRefs", () => {
       swap(
         `      - uses: actions/checkout@${OLD} # v7.0.0`,
         `      - uses: actions/checkout@${NEW} # v7.0.1 $(id)`
+      ),
+    ],
+    [
+      "a non-breaking space before the comment",
+      swap(
+        `      - uses: actions/checkout@${OLD} # v7.0.0`,
+        `      - uses: actions/checkout@${NEW}\u00a0# v7.0.1 (x)`
       ),
     ],
   ])("refuses %s", (_, change) => {

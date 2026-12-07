@@ -13,7 +13,7 @@ export interface WorkflowChange {
 // The ref and the comment take plain characters only, so a line of a `run:` script that looks like
 // a `uses:` line can't gain shell syntax through a swap.
 const USES_LINE =
-  /^(\s*(?:-\s+)?uses:\s+)(["']?)([A-Za-z0-9._/-]+)@([A-Za-z0-9._/-]+)\2(?:\s+#[\w .,:=/()+@-]*)?\s*$/;
+  /^([ \t]*(?:-[ \t]+)?uses:[ \t]+)(["']?)([A-Za-z0-9._/-]+)@([A-Za-z0-9._/-]+)\2(?:[ \t]+#[\w .,:=/()+@-]*)?$/;
 
 interface UsesLine {
   prefix: string;
@@ -21,7 +21,7 @@ interface UsesLine {
 }
 
 function readUses(line: string): UsesLine | undefined {
-  const match = USES_LINE.exec(line);
+  const match = USES_LINE.exec(line.trimEnd());
   return match ? { prefix: match[1], name: match[3] } : undefined;
 }
 

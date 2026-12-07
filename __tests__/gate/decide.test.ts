@@ -435,10 +435,23 @@ describe("GitHub Actions updates", () => {
     expect(decideGate(facts, actionsPolicy).conclusion).toBe("action_required");
   });
 
-  it("needs a person when the update adds a workflow", () => {
-    const facts = actionsFacts({
-      workflowChanges: [{ path: WORKFLOW, status: "added", patch: refSwap }],
-    });
+  it.each(["added", "removed", "renamed"])(
+    "needs a person when the update has a %s workflow",
+    (status) => {
+      const facts = actionsFacts({ workflowChanges: [{ path: WORKFLOW, status, patch: refSwap }] });
+
+      expect(decideGate(facts, actionsPolicy).conclusion).toBe("action_required");
+    }
+  );
+
+  it("needs a person when the update moves a workflow out of .github/", () => {
+    const facts = actionsFacts({ files: ["scripts/ci.yml", WORKFLOW], workflowChanges: [] });
+
+    expect(decideGate(facts, actionsPolicy).conclusion).toBe("action_required");
+  });
+
+  it("needs a person for an action whose publish time is unknown", () => {
+    const facts = actionsFacts({ dependencies: [{ ...checkout, released: undefined }] });
 
     expect(decideGate(facts, actionsPolicy).conclusion).toBe("action_required");
   });

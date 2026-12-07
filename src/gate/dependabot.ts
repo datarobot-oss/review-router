@@ -23,8 +23,9 @@ const PRERELEASE = [
 const MAX_REASONS = 5;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-// The ecosystems whose publish time and provenance the gate looks up.
-const RELEASE_ECOSYSTEMS = new Set(["pip", "uv", "npm_and_yarn", "go_modules"]);
+// The ecosystems whose publish time and provenance the policy checks. A publish time the gate
+// can't look up follows `unknown_release_age`.
+const RELEASE_ECOSYSTEMS = new Set(["pip", "uv", "npm_and_yarn", "go_modules", "github_actions"]);
 
 /** What deps.dev and the npm registry say about one version of a package. */
 export interface VersionRelease {

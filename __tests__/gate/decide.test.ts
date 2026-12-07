@@ -380,6 +380,104 @@ describe("Dependabot family", () => {
   });
 });
 
+describe("GitHub Actions updates", () => {
+  const WORKFLOW = ".github/workflows/ci.yml";
+  const actionsPolicy = parsePolicy(
+    [
+      "dependabot:",
+      "  allowed_paths: ['.github/workflows/*.yml']",
+      "  defaults:",
+      "    ecosystems: [github_actions]",
+    ].join("\n")
+  );
+  const refSwap = [
+    "@@ -15,3 +15,3 @@ jobs:",
+    "     steps:",
+    "-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0",
+    "+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+    "       with:",
+  ].join("\n");
+  const checkout = dependency({
+    name: "actions/checkout",
+    ecosystem: "github_actions",
+    dependencyType: "direct:production",
+    version: "7.0.1",
+    previous: "7.0.0",
+  });
+  const actionsFacts = (over: Partial<GateFacts> = {}): GateFacts =>
+    dependabotFacts({
+      headRef: "dependabot/github_actions/actions-abc123",
+      files: [WORKFLOW],
+      workflowChanges: [{ path: WORKFLOW, status: "modified", patch: refSwap }],
+      dependencies: [checkout],
+      ...over,
+    });
+
+  it("passes an update that only moves the refs of the updated actions", () => {
+    expect(decideGate(actionsFacts(), actionsPolicy).conclusion).toBe("success");
+  });
+
+  it("needs a person when the update changes a workflow beyond the refs", () => {
+    const patch = `${refSwap}\n+        run: echo hi`;
+    const facts = actionsFacts({
+      workflowChanges: [{ path: WORKFLOW, status: "modified", patch }],
+    });
+
+    const decision = decideGate(facts, actionsPolicy);
+
+    expect(decision.conclusion).toBe("action_required");
+    expect(decision.summary).toContain(WORKFLOW);
+  });
+
+  it("needs a person when GitHub leaves out the patch of a workflow", () => {
+    const facts = actionsFacts({ workflowChanges: [{ path: WORKFLOW, status: "modified" }] });
+
+    expect(decideGate(facts, actionsPolicy).conclusion).toBe("action_required");
+  });
+
+  it.each(["added", "removed", "renamed"])(
+    "needs a person when the update has a %s workflow",
+    (status) => {
+      const facts = actionsFacts({ workflowChanges: [{ path: WORKFLOW, status, patch: refSwap }] });
+
+      expect(decideGate(facts, actionsPolicy).conclusion).toBe("action_required");
+    }
+  );
+
+  it("needs a person when the update moves a workflow out of .github/", () => {
+    const facts = actionsFacts({ files: ["scripts/ci.yml", WORKFLOW], workflowChanges: [] });
+
+    expect(decideGate(facts, actionsPolicy).conclusion).toBe("action_required");
+  });
+
+  it("needs a person for an action whose publish time is unknown", () => {
+    const facts = actionsFacts({ dependencies: [{ ...checkout, released: undefined }] });
+
+    expect(decideGate(facts, actionsPolicy).conclusion).toBe("action_required");
+  });
+
+  it("needs a person for a workflow change in an update of another ecosystem", () => {
+    const facts = actionsFacts({
+      headRef: "dependabot/pip/pypdf-6.0.1",
+      dependencies: [{ ...checkout, ecosystem: "pip" }],
+    });
+    const wide = parsePolicy(
+      [
+        "dependabot:",
+        "  allowed_paths: ['.github/workflows/*.yml']",
+        "  defaults:",
+        "    ecosystems: [pip]",
+      ].join("\n")
+    );
+
+    expect(decideGate(facts, wide).conclusion).toBe("action_required");
+  });
+
+  it("needs a person when the workflow is outside the allowed paths", () => {
+    expect(decideGate(actionsFacts(), policy).conclusion).toBe("action_required");
+  });
+});
+
 describe("explanations", () => {
   it("tells a person what is needed and why the family did not apply", () => {
     const decision = decideGate(dependabotFacts({ files: ["src/app.py"] }), policy);

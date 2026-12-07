@@ -469,9 +469,17 @@ describe("evaluateDependencies with release facts", () => {
   });
 
   it("doesn't check the age of an ecosystem the gate can't look up", () => {
+    const body = "  defaults:\n    ecosystems: [docker]";
+
+    expect(at({ ecosystem: "docker", released: undefined }, body).ok).toBe(true);
+  });
+
+  it("sends a GitHub Action of unknown age to a person", () => {
     const body = "  defaults:\n    ecosystems: [github_actions]";
 
-    expect(at({ ecosystem: "github_actions", released: undefined }, body).ok).toBe(true);
+    const result = at({ ecosystem: "github_actions", released: undefined }, body);
+
+    expect(result).toMatchObject({ ok: false, why: expect.stringContaining("publish time") });
   });
 
   it("sends a version that lost the provenance of the previous one to a person", () => {

@@ -29,7 +29,7 @@ The family passes a pull request when all of these hold:
 - The author is `dependabot[bot]`, and the branch is a `dependabot/` branch of the same repository.
 - Every commit has the author `dependabot[bot]`, the committer `web-flow`, and a verified signature.
 - Only `dependabot[bot]` pushed to the branch. Any token with write access can create a commit that looks like Dependabot's, so the push history is the proof.
-- No changed file is under `.github/`.
+- No changed file is under `.github/`, except a workflow change that only moves the refs of the updated actions. See [GitHub Actions](#github-actions).
 - Every changed file, including the previous name of a renamed file, matches `allowed_paths`.
 - The pull request changes at most `max_changed_files` files.
 - Every dependency in the commit metadata passes the dependency settings and rules below. A grouped update passes only when each of its dependencies does. A commit whose metadata is missing or unreadable sends the whole pull request to a person.
@@ -63,12 +63,12 @@ dependabot:
       action: human
 ```
 
-| Key                 | Default   | Description                                                                                                                                                                         |
-| ------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allowed_paths`     | none      | Glob patterns for the files the pull request may change. `*` stays in one directory, `**` spans directories. An empty list turns the family off. Files under `.github/` never pass. |
-| `max_changed_files` | `10`      | Largest number of changed files. A renamed file counts once.                                                                                                                        |
-| `defaults`          | see below | The risk settings for every dependency.                                                                                                                                             |
-| `rules`             | none      | Ordered overrides for dependencies that match.                                                                                                                                      |
+| Key                 | Default   | Description                                                                                                                                                                                                                       |
+| ------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allowed_paths`     | none      | Glob patterns for the files the pull request may change. `*` stays in one directory, `**` spans directories. An empty list turns the family off. Files under `.github/` pass only as [GitHub Actions](#github-actions) describes. |
+| `max_changed_files` | `10`      | Largest number of changed files. A renamed file counts once.                                                                                                                                                                      |
+| `defaults`          | see below | The risk settings for every dependency.                                                                                                                                                                                           |
+| `rules`             | none      | Ordered overrides for dependencies that match.                                                                                                                                                                                    |
 
 An unknown key inside `dependabot` is an error, so a typo can't silently remove a limit. Unknown keys at the top of the file are ignored, so a newer file still parses.
 
@@ -107,6 +107,34 @@ The check summary names the rule that decided each dependency.
 Rules change the risk settings only. They never change who may be the author, the push history, the commit signatures, the `.github/` block, `allowed_paths`, or the hold on a malicious version.
 
 A policy file with an error leaves the repository in the gate with no family. Approvals by a person still pass.
+
+### GitHub Actions
+
+Dependabot updates an action by changing the `uses:` lines that name it. A changed file under `.github/` passes only when all of these hold:
+
+- Every dependency of the update is in the `github_actions` ecosystem.
+- The file is modified, not added, removed or renamed, and GitHub lists its patch. GitHub leaves out the patch of a large file.
+- Each changed line replaces a `uses:` line of an updated action in place. The indentation and the action stay the same, and only the ref and its comment change.
+- The ref and the comment hold letters, digits and a few punctuation characters, so a line of a `run:` script that looks like a `uses:` line can't gain shell syntax.
+- The file matches `allowed_paths`.
+
+Any other change under `.github/` goes to a person.
+
+GitHub owns the `actions` and `github` organizations, and their actions already run as part of the runner's trust boundary. In this policy, rules allow their major updates, and other actions keep patch and minor updates:
+
+```yaml
+dependabot:
+  allowed_paths: [".github/workflows/*.yml"]
+  defaults:
+    ecosystems: [github_actions]
+  rules:
+    - match: { dependency: "actions/*" }
+      update_types: [patch, minor, major]
+    - match: { dependency: "github/*" }
+      update_types: [patch, minor, major]
+```
+
+The gate doesn't look up when an action was published. With the default `min_release_age` of 3 and `unknown_release_age` of `human`, this policy sends every action to a person. To pass actions without an age check, set `min_release_age: 0` in the defaults.
 
 ### Release age and provenance
 

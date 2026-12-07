@@ -1,7 +1,13 @@
 import { Octokit } from "../types";
 import { addAdvisories } from "./advisories";
 import { addCompatibility } from "./compat";
-import { CommitFacts, DEPENDABOT_LOGIN, GateFacts, ReviewFacts } from "./decide";
+import {
+  CommitFacts,
+  DEPENDABOT_LOGIN,
+  GateFacts,
+  ReviewFacts,
+  WORKFLOW_DIRECTORY,
+} from "./decide";
 import { parseDependencies } from "./dependabot";
 import { publicModulePaths } from "./package-diff/go-visibility";
 import { addReleaseFacts } from "./releases";
@@ -146,6 +152,9 @@ export async function collectFacts(
   const files = rawFiles.flatMap((file) =>
     file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]
   );
+  const workflowChanges = rawFiles
+    .filter((file) => file.filename.startsWith(WORKFLOW_DIRECTORY))
+    .map((file) => ({ path: file.filename, status: file.status, patch: file.patch }));
   const commits: CommitFacts[] = rawCommits.map((commit) => ({
     authorLogin: commit.author?.login ?? null,
     committerLogin: commit.committer?.login ?? null,
@@ -196,6 +205,7 @@ export async function collectFacts(
       headSha: pr.head.sha,
       files,
       changedFileCount: rawFiles.length,
+      workflowChanges,
       pushers,
       commits,
       dependencies,

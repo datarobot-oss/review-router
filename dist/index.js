@@ -83090,6 +83090,245 @@ function getSlackChannel(config, teamSlug) {
 
 /***/ }),
 
+/***/ 739:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.addActionFacts = addActionFacts;
+exports.addActionAdvisories = addActionAdvisories;
+const core = __importStar(__nccwpck_require__(7484));
+const actions_1 = __nccwpck_require__(5364);
+const format_1 = __nccwpck_require__(8730);
+const MAX_ACTIONS = 10;
+const GHSA_ID = /^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$/;
+// The CWE of embedded malicious code. GitHub has no malware advisories for Actions, and files a
+// compromised action under this CWE.
+const MALICIOUS_CODE = "CWE-506";
+const FULL_SHA = /^[0-9a-f]{40}$/;
+// Compare statuses that put the commit in the history of the base.
+const IN_HISTORY = new Set(["behind", "identical"]);
+// A GitHub owner or repository name, and never a path segment that moves up.
+const REPOSITORY_PART = /^(?!\.\.?$)[\w.-]+$/;
+const request = () => ({ request: { signal: AbortSignal.timeout(format_1.API_TIMEOUT_MS) } });
+/** The data of a GitHub call, or undefined when GitHub answers 404. Throws any other failure. */
+async function found(call) {
+    try {
+        return (await call()).data;
+    }
+    catch (error) {
+        if (error.status === 404)
+            return undefined;
+        throw error;
+    }
+}
+/** The result of `call`, or undefined when it throws, which it logs. */
+async function read(what, call) {
+    try {
+        return await call();
+    }
+    catch (error) {
+        core.info(`No action facts for ${what}: ${error instanceof Error ? error.message : error}`);
+        return undefined;
+    }
+}
+/** The repository of an action, `owner/repo/path` read as `owner/repo`, if the name is valid. */
+function repositoryOf(name) {
+    const [owner, repo] = name.split("/");
+    return owner && repo && REPOSITORY_PART.test(owner) && REPOSITORY_PART.test(repo)
+        ? { owner, repo }
+        : undefined;
+}
+/** The commit a tag names, following an annotated tag to its commit. */
+async function tagCommit(octokit, at, tag) {
+    const ref = await found(() => octokit.rest.git.getRef({ ...at, ref: `tags/${tag}`, ...request() }));
+    if (!ref)
+        return undefined;
+    if (ref.object.type !== "tag")
+        return ref.object.sha;
+    const annotated = await found(() => octokit.rest.git.getTag({ ...at, tag_sha: ref.object.sha, ...request() }));
+    return annotated?.object.sha;
+}
+/** The tag of a version, `v1.2.3` or `1.2.3`, with the commit it names. */
+async function versionTag(octokit, at, version) {
+    const tags = version.startsWith("v") ? [version] : [`v${version}`, version];
+    for (const tag of tags) {
+        const sha = await tagCommit(octokit, at, tag);
+        if (sha)
+            return { tag, sha };
+    }
+    return undefined;
+}
+/**
+ * What GitHub says about the commit that `ref` pins for `version`, or undefined when the commit
+ * doesn't exist. Throws when a GitHub call fails. A signed commit counts from the later of its signature and its release, an
+ * unsigned one from its immutable release. Any other commit has no publish time, since the
+ * committer sets the commit dates and a mutable release can have its tag moved.
+ */
+async function describeVersion(octokit, at, defaultBranch, version, ref) {
+    const tagged = await versionTag(octokit, at, version);
+    const sha = FULL_SHA.test(ref) ? ref : await tagCommit(octokit, at, ref);
+    if (!sha)
+        return undefined;
+    const commit = await found(() => octokit.rest.repos.getCommit({ ...at, ref: sha, ...request() }));
+    if (!commit)
+        return undefined;
+    const matchesTag = tagged ? tagged.sha === sha : undefined;
+    const release = tagged && matchesTag
+        ? await found(() => octokit.rest.repos.getReleaseByTag({ ...at, tag: tagged.tag, ...request() }))
+        : undefined;
+    const compare = await found(() => octokit.rest.repos.compareCommitsWithBasehead({
+        ...at,
+        basehead: `${defaultBranch}...${sha}`,
+        per_page: 1,
+        ...request(),
+    }));
+    // The REST types predate `verified_at` and the `immutable` release field.
+    const verification = commit.commit.verification;
+    const signed = verification?.verified === true;
+    const signedAt = signed && verification?.verified_at ? Date.parse(verification.verified_at) : NaN;
+    const immutable = release?.immutable === true;
+    const releasedAt = release?.published_at ? Date.parse(release.published_at) : NaN;
+    let publishedAt;
+    if (!Number.isNaN(signedAt)) {
+        publishedAt = Number.isNaN(releasedAt) ? signedAt : Math.max(signedAt, releasedAt);
+    }
+    else if (immutable && !Number.isNaN(releasedAt)) {
+        publishedAt = releasedAt;
+    }
+    return {
+        ...(publishedAt === undefined ? {} : { publishedAt }),
+        provenance: false,
+        action: {
+            signed,
+            immutable,
+            onDefaultBranch: compare !== undefined && IN_HISTORY.has(compare.status),
+            ...(matchesTag === undefined ? {} : { matchesTag }),
+        },
+    };
+}
+/**
+ * The one ref the patches move `dep` from and to, of the swaps of `actions`, or undefined when
+ * they disagree.
+ */
+function onlyRefs(changes, actions, dep) {
+    const swaps = changes
+        .flatMap((change) => (change.patch ? ((0, actions_1.refSwaps)(change.patch, actions) ?? []) : []))
+        .filter((swap) => (0, actions_1.isUpdated)(swap.name, [dep.name]));
+    const befores = new Set(swaps.map((swap) => swap.before));
+    const afters = new Set(swaps.map((swap) => swap.after));
+    if (befores.size !== 1 || afters.size !== 1)
+        return undefined;
+    return { before: [...befores][0], after: [...afters][0] };
+}
+/**
+ * Returns copies of `dependencies` with release facts for the first MAX_ACTIONS GitHub Actions:
+ * the commit each pins, read from the ref swaps in `changes`, for the new and the previous
+ * version. A version whose swaps disagree, whose commit doesn't exist or whose lookup fails keeps
+ * its facts unset. Doesn't modify `dependencies` and never throws.
+ */
+async function addActionFacts(octokit, dependencies, changes) {
+    const result = dependencies.map((dep) => ({ ...dep }));
+    const updated = result.filter((dep) => dep.ecosystem === actions_1.ACTIONS_ECOSYSTEM);
+    const names = updated.map((dep) => dep.name);
+    const branches = new Map();
+    await Promise.all(updated
+        .filter((dep) => dep.version)
+        .slice(0, MAX_ACTIONS)
+        .map(async (dep) => {
+        const refs = onlyRefs(changes, names, dep);
+        const at = repositoryOf(dep.name);
+        if (!refs || !at)
+            return;
+        const key = `${at.owner}/${at.repo}`.toLowerCase();
+        if (!branches.has(key)) {
+            branches.set(key, read(key, () => found(() => octokit.rest.repos.get({ ...at, ...request() }))).then((data) => data?.default_branch));
+        }
+        const defaultBranch = await branches.get(key);
+        if (!defaultBranch)
+            return;
+        const describe = (version, ref) => read(`${key}@${version}`, () => describeVersion(octokit, at, defaultBranch, version, ref));
+        const [released, previousRelease] = await Promise.all([
+            describe(dep.version, refs.after),
+            dep.previous ? describe(dep.previous, refs.before) : undefined,
+        ]);
+        if (released)
+            dep.released = released;
+        if (previousRelease)
+            dep.previousRelease = previousRelease;
+    }));
+    return result;
+}
+/**
+ * Returns copies of `dependencies` with the GitHub advisories of the new version of the first
+ * MAX_ACTIONS GitHub Actions in `advisories`, and those that mark embedded malicious code in
+ * `malicious`. An action whose lookup fails keeps both unset. Doesn't modify `dependencies` and
+ * never throws.
+ */
+async function addActionAdvisories(octokit, dependencies) {
+    const result = dependencies.map((dep) => ({ ...dep }));
+    const actions = result
+        .filter((dep) => dep.ecosystem === actions_1.ACTIONS_ECOSYSTEM && dep.version)
+        .slice(0, MAX_ACTIONS);
+    await Promise.all(actions.map(async (dep) => {
+        const at = repositoryOf(dep.name);
+        if (!at)
+            return;
+        const affects = `${at.owner}/${at.repo}@${dep.version}`;
+        const listed = await read(`the advisories of ${affects}`, () => found(() => octokit.rest.securityAdvisories.listGlobalAdvisories({
+            ecosystem: "actions",
+            affects,
+            per_page: 100,
+            ...request(),
+        })));
+        if (!listed)
+            return;
+        const valid = listed.filter((advisory) => GHSA_ID.test(advisory.ghsa_id));
+        dep.advisories = valid.map((advisory) => advisory.ghsa_id);
+        dep.malicious = valid
+            .filter((advisory) => advisory.cwes?.some((cwe) => cwe.cwe_id === MALICIOUS_CODE))
+            .map((advisory) => advisory.ghsa_id);
+    }));
+    return result;
+}
+
+
+/***/ }),
+
 /***/ 5364:
 /***/ ((__unused_webpack_module, exports) => {
 
@@ -83097,6 +83336,8 @@ function getSlackChannel(config, teamSlug) {
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.ACTIONS_ECOSYSTEM = void 0;
+exports.isUpdated = isUpdated;
+exports.refSwaps = refSwaps;
 exports.swapsOnlyRefs = swapsOnlyRefs;
 /** The Dependabot ecosystem of GitHub Actions, by the name in its branch. */
 exports.ACTIONS_ECOSYSTEM = "github_actions";
@@ -83105,8 +83346,9 @@ exports.ACTIONS_ECOSYSTEM = "github_actions";
 const USES_LINE = /^([ \t]*(?:-[ \t]+)?uses:[ \t]+)(["']?)([A-Za-z0-9._/-]+)@([A-Za-z0-9._/-]+)\2(?:[ \t]+#[\w .,:=/()+@-]*)?$/;
 function readUses(line) {
     const match = USES_LINE.exec(line.trimEnd());
-    return match ? { prefix: match[1], name: match[3] } : undefined;
+    return match ? { prefix: match[1], name: match[3], ref: match[4] } : undefined;
 }
+/** True when `name` is one of `actions` or an action in a subdirectory of one. */
 function isUpdated(name, actions) {
     const lower = name.toLowerCase();
     return actions.some((action) => {
@@ -83115,14 +83357,14 @@ function isUpdated(name, actions) {
     });
 }
 /**
- * True when every change in a file's patch replaces a `uses:` line of one of `actions` in place,
- * with the same indentation and action, so only the ref and its comment differ. False for
- * a patch with no change.
+ * The swaps of a file's patch when every change in it replaces a `uses:` line of one of `actions`
+ * in place, with the same indentation and action, so only the ref and its comment differ.
+ * Undefined for any other change, and empty for a patch with no change.
  */
-function swapsOnlyRefs(patch, actions) {
+function refSwaps(patch, actions) {
+    const swaps = [];
     let removed = [];
     let added = [];
-    let swaps = 0;
     const closeBlock = () => {
         if (removed.length !== added.length)
             return false;
@@ -83136,8 +83378,8 @@ function swapsOnlyRefs(patch, actions) {
                 !isUpdated(after.name, actions)) {
                 return false;
             }
+            swaps.push({ name: after.name, before: before.ref, after: after.ref });
         }
-        swaps += removed.length;
         removed = [];
         added = [];
         return true;
@@ -83152,10 +83394,14 @@ function swapsOnlyRefs(patch, actions) {
             added.push(line.slice(1));
         }
         else if (!closeBlock()) {
-            return false;
+            return undefined;
         }
     }
-    return closeBlock() && swaps > 0;
+    return closeBlock() ? swaps : undefined;
+}
+/** True when the patch changes something and every change is a ref swap of `actions`. */
+function swapsOnlyRefs(patch, actions) {
+    return (refSwaps(patch, actions)?.length ?? 0) > 0;
 }
 
 
@@ -83210,6 +83456,7 @@ exports.readIds = readIds;
 exports.addAdvisories = addAdvisories;
 exports.describeAdvisories = describeAdvisories;
 const core = __importStar(__nccwpck_require__(7484));
+const actions_1 = __nccwpck_require__(5364);
 const format_1 = __nccwpck_require__(8730);
 const OSV_URL = "https://api.osv.dev/v1/querybatch";
 const TIMEOUT_MS = 10_000;
@@ -83343,12 +83590,13 @@ async function addAdvisories(dependencies, options = {}) {
     return result;
 }
 /**
- * Describes the OSV advisories of the bumps of pip, uv, npm and Go: a line for each new version
- * that OSV lists as malicious or vulnerable, then the bumps with no advisory and the bumps not
- * checked. Returns markdown, or undefined when no bump is of those ecosystems.
+ * Describes the OSV advisories of the bumps of pip, uv, npm and Go, and the GitHub advisories of
+ * the bumps of GitHub Actions: a line for each new version listed as malicious or vulnerable,
+ * then the bumps with no advisory and the bumps not checked. Returns markdown, or undefined when
+ * no bump is of those ecosystems.
  */
 function describeAdvisories(dependencies) {
-    const covered = dependencies.filter((dep) => OSV_ECOSYSTEMS.has(dep.ecosystem));
+    const covered = dependencies.filter((dep) => OSV_ECOSYSTEMS.has(dep.ecosystem) || dep.ecosystem === actions_1.ACTIONS_ECOSYSTEM);
     if (covered.length === 0)
         return undefined;
     const lines = [];
@@ -83364,8 +83612,9 @@ function describeAdvisories(dependencies) {
             clean.push(dep.name);
             continue;
         }
-        const malicious = advisories.filter(isMalicious);
-        const vulnerabilities = advisories.filter((id) => !isMalicious(id));
+        const marked = new Set(dep.malicious ?? []);
+        const malicious = advisories.filter((id) => isMalicious(id) || marked.has(id));
+        const vulnerabilities = advisories.filter((id) => !malicious.includes(id));
         const parts = [];
         if (malicious.length > 0)
             parts.push(`malicious, ${(0, format_1.listed)(malicious, MAX_NAMES)}.`);
@@ -83383,7 +83632,7 @@ function describeAdvisories(dependencies) {
     return [
         "## Known advisories",
         "",
-        "From [OSV](https://osv.dev), for the new version of each bump. A malicious version waits for a person. Known vulnerabilities are report only.",
+        "From [OSV](https://osv.dev), and for GitHub Actions from the [GitHub Advisory Database](https://github.com/advisories), for the new version of each bump. A malicious version waits for a person. Known vulnerabilities are report only.",
         "",
         parts.join("\n\n"),
     ].join("\n");
@@ -83912,6 +84161,7 @@ exports.deriveUpdateType = deriveUpdateType;
 exports.isPrerelease = isPrerelease;
 exports.evaluateDependencies = evaluateDependencies;
 const yaml = __importStar(__nccwpck_require__(4484));
+const actions_1 = __nccwpck_require__(5364);
 const advisories_1 = __nccwpck_require__(8148);
 const policy_1 = __nccwpck_require__(4982);
 const METADATA_BLOCK = /(?:^|\n)---\nupdated-dependencies:[\s\S]*?\n\.\.\./;
@@ -84078,8 +84328,34 @@ function elapsed(ms) {
         return hours === 1 ? "1 hour" : `${hours} hours`;
     return `${Math.floor(ms / DAY_MS)} days`;
 }
-/** Why the new version lost the provenance or the source repository of the previous one, if it did. */
+/** Why the commit of the new version of an action lost a trait the previous one had, if it did. */
+function actionChange(dep) {
+    const before = dep.previousRelease?.action;
+    const after = dep.released?.action;
+    if (!before || !after)
+        return undefined;
+    if (before.signed && !after.signed) {
+        return `${dep.version} has an unsigned commit, ${dep.previous} had a signed one`;
+    }
+    if (before.immutable && !after.immutable) {
+        return `${dep.version} has no immutable release, ${dep.previous} had one`;
+    }
+    if (before.onDefaultBranch && !after.onDefaultBranch) {
+        return `${dep.version} is not on the default branch, ${dep.previous} was`;
+    }
+    return undefined;
+}
+/**
+ * Why the new version lost the provenance or the source repository of the previous one, if it
+ * did. For an action, also a pinned commit that the version's tag doesn't name.
+ */
 function provenanceChange(dep) {
+    if (dep.released?.action?.matchesTag === false) {
+        return `the pinned commit of ${dep.version} isn't the commit its tag names`;
+    }
+    const action = actionChange(dep);
+    if (action)
+        return action;
     const before = dep.previousRelease;
     const after = dep.released;
     if (!before || !after)
@@ -84095,9 +84371,13 @@ function provenanceChange(dep) {
 }
 function evaluateOne(dep, policy, now) {
     // A known malicious version waits for a person whatever the rules say.
-    const malicious = dep.advisories?.filter(advisories_1.isMalicious) ?? [];
+    const malicious = [...(dep.advisories?.filter(advisories_1.isMalicious) ?? []), ...(dep.malicious ?? [])];
     if (malicious.length > 0) {
-        return { reason: `OSV lists ${dep.version} as malicious (${malicious.join(", ")})`, note: "" };
+        const source = dep.ecosystem === actions_1.ACTIONS_ECOSYSTEM ? "GitHub" : "OSV";
+        return {
+            reason: `${source} lists ${dep.version} as malicious (${malicious.join(", ")})`,
+            note: "",
+        };
     }
     // Rules match on the type under the defaults, so a rule can't change what it is matched on.
     const matchType = effectiveType(dep, policy.defaults);
@@ -84173,7 +84453,8 @@ function noteOf(dep, type, via) {
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
  * of them pass. A pull request with more dependencies than the OSV check covers fails. A new
- * version that OSV lists as malicious fails whatever the rules say. A rule with the action
+ * version that OSV lists as malicious, or that a GitHub advisory marks as embedded malicious code,
+ * fails whatever the rules say. A rule with the action
  * `human` beats every other rule. Otherwise the first matching rule decides, and a dependency no
  * rule matches follows the defaults. The release age counts to `now` and is checked last, so a
  * verdict with `waitUntil` means every failing dependency is only too young.
@@ -84348,6 +84629,7 @@ exports.standingReviews = standingReviews;
 exports.collectFacts = collectFacts;
 exports.currentHead = currentHead;
 const advisories_1 = __nccwpck_require__(8148);
+const action_facts_1 = __nccwpck_require__(739);
 const compat_1 = __nccwpck_require__(2489);
 const decide_1 = __nccwpck_require__(5243);
 const dependabot_1 = __nccwpck_require__(5673);
@@ -84473,8 +84755,10 @@ async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
     }
     if (dependencies.length > 0) {
         dependencies = await (0, advisories_1.addAdvisories)(dependencies, { publicGoModules });
+        dependencies = await (0, action_facts_1.addActionAdvisories)(octokit, dependencies);
         if (options.fetchReleases) {
             dependencies = await (0, releases_1.addReleaseFacts)(dependencies, { publicGoModules });
+            dependencies = await (0, action_facts_1.addActionFacts)(octokit, dependencies, workflowChanges);
             dependencies = await (0, fixes_1.addFixFacts)(dependencies);
         }
     }
@@ -84660,7 +84944,8 @@ async function addFixFacts(dependencies, options = {}) {
     const fetchFn = options.fetchFn ?? fetch;
     const result = dependencies.map((dep) => ({ ...dep }));
     // The OSV check sent these, so they may leave the gate: a Go module among them is public.
-    const asked = result.filter((dep) => dep.advisories !== undefined && dep.previous);
+    // An action's advisories come from GitHub, and OSV can't place an action version in a range.
+    const asked = result.filter((dep) => dep.advisories !== undefined && dep.previous && (0, advisories_1.osvEcosystem)(dep.ecosystem));
     if (asked.length === 0)
         return result;
     const previousIds = await osv(async () => {

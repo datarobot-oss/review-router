@@ -82861,17 +82861,20 @@ async function postExternalComment(octokit, owner, repo, prNumber, message) {
     await (0, welcome_1.upsertWelcomeSection)(octokit, owner, repo, prNumber, "external", message);
 }
 /**
- * The welcome comment section that says why the gate sends a Dependabot update to a person, or,
- * once the gate passes it or only waits for its versions to age, that it no longer does.
+ * The welcome comment section that says why the gate asks for a review of a Dependabot update,
+ * that the update waits for its new versions to age, or that the gate passed it.
  */
 function buildGateReason(decision) {
-    const held = decision.conclusion !== "success" && decision.reason !== "cooling-down";
+    let heading = "**This Dependabot update needs your review**";
+    if (decision.conclusion === "success")
+        heading = "**The gate passed this Dependabot update**";
+    else if (decision.reason === "cooling-down") {
+        heading = "**This Dependabot update waits for its new versions to age**";
+    }
     return [
-        held
-            ? "**Why this update needs a person**"
-            : "**The gate no longer needs a person for this update**",
+        heading,
         decision.summary,
-        "The details of the `Bouncer` check list the advisories and the package diff.",
+        "For the known advisories and the package diff, see the details of the `Bouncer` check.",
     ].join("\n\n");
 }
 /**
@@ -83950,6 +83953,9 @@ exports.DEPENDABOT_LOGIN = "dependabot[bot]";
 const GITHUB_WEB_COMMITTER = "web-flow";
 const DEPENDABOT_BRANCH_PREFIX = "dependabot/";
 exports.WORKFLOW_DIRECTORY = ".github/";
+const POLICY_FILE = ".github/review-router.yml";
+const APPROVAL_COUNTS = "Your approval counts if you have write access and didn't author or commit the change.";
+const TO_PASS = `To pass the gate, approve this pull request. ${APPROVAL_COUNTS} A new commit needs a new approval.`;
 function commitUsers(facts) {
     const users = new Set();
     for (const commit of facts.commits) {
@@ -83991,10 +83997,6 @@ function publisherWarning(dependencies) {
     return (`**Warning:** another npm user published the new version of ${listed}. A package with ` +
         "several maintainers does this, and so does a stolen token. Check the release before you approve.");
 }
-/** A time in milliseconds since the epoch as `2026-12-08 07:00 UTC`. */
-function utcMinute(ms) {
-    return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-}
 function evaluateDependabot(facts, policy, now) {
     if (facts.author !== exports.DEPENDABOT_LOGIN || facts.authorType !== "Bot") {
         return { ok: false, why: "The author is not Dependabot." };
@@ -84035,8 +84037,13 @@ function evaluateDependabot(facts, policy, now) {
         return { ok: false, why: `It changes \`${workflow}\`${beyond}.` };
     }
     const outside = facts.files.find((file) => !(0, policy_1.matchesAny)(file, policy.allowedPaths));
-    if (outside)
-        return { ok: false, why: `\`${outside}\` is outside the allowed paths.` };
+    if (outside) {
+        return {
+            ok: false,
+            why: `\`${outside}\` isn't in \`allowed_paths\` in \`${POLICY_FILE}\`, so the gate can't ` +
+                "pass the update on its own.",
+        };
+    }
     const dependencies = (0, dependabot_1.evaluateDependencies)(facts.dependencies, policy, now);
     if (!dependencies.ok)
         return dependencies;
@@ -84089,31 +84096,33 @@ function decideGate(facts, policy, now = Date.now()) {
     }
     const family = evaluateDependabot(facts, policy.dependabot, now);
     const warning = facts.author === exports.DEPENDABOT_LOGIN ? publisherWarning(facts.dependencies) : undefined;
-    const withWarning = (summary) => (warning ? `${summary}\n\n${warning}` : summary);
+    // The reasons come first, then what the reader can do.
+    const paragraphs = (...parts) => parts.filter((part) => part !== undefined).join("\n\n");
     if (family.ok) {
         return {
             conclusion: "success",
             reason: "dependabot",
             title: "Dependabot update",
-            summary: withWarning(family.summary),
+            summary: paragraphs(family.summary, warning),
         };
     }
     if (family.waitUntil !== undefined) {
+        // A warning asks for a look at the release, so the summary doesn't say that none is needed.
+        const noReview = warning ? "" : " You don't need to review it.";
         return {
             conclusion: "action_required",
             reason: "cooling-down",
             title: "Waiting for new versions to age",
-            summary: withWarning(`${family.why} The gate passes the pull request on its first scheduled run after ` +
-                `${utcMinute(family.waitUntil)}, if nothing else changes. A person with write access ` +
-                "can approve it sooner."),
+            summary: paragraphs(family.why, warning, `The gate passes this pull request on its first scheduled run after ` +
+                `${(0, dependabot_1.utcMinute)(family.waitUntil)}, if nothing else changes.${noReview} ` +
+                `To pass the gate sooner, approve it. ${APPROVAL_COUNTS}`),
         };
     }
-    const why = facts.author === exports.DEPENDABOT_LOGIN ? ` ${family.why}` : "";
     return {
         conclusion: "action_required",
         reason: "needs-approval",
         title: "Waiting for an approval",
-        summary: withWarning(`A person with write access, other than the author and committers, must approve the latest commit.${why}`),
+        summary: paragraphs(facts.author === exports.DEPENDABOT_LOGIN ? family.why : undefined, warning, TO_PASS),
     };
 }
 
@@ -84162,6 +84171,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseDependencies = parseDependencies;
 exports.deriveUpdateType = deriveUpdateType;
 exports.isPrerelease = isPrerelease;
+exports.utcMinute = utcMinute;
 exports.evaluateDependencies = evaluateDependencies;
 const yaml = __importStar(__nccwpck_require__(4484));
 const actions_1 = __nccwpck_require__(5364);
@@ -84321,15 +84331,9 @@ function effectiveType(dep, settings) {
     }
     return type;
 }
-/** A duration as whole hours under 2 days, else as whole days, and under an hour as such. */
-function elapsed(ms) {
-    const hours = Math.floor(ms / HOUR_MS);
-    // A clock behind the registry's makes the age negative.
-    if (hours < 1)
-        return "less than an hour";
-    if (hours < 48)
-        return hours === 1 ? "1 hour" : `${hours} hours`;
-    return `${Math.floor(ms / DAY_MS)} days`;
+/** A time in milliseconds since the epoch as `2026-12-08 07:00 UTC`. */
+function utcMinute(ms) {
+    return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 /** Why the commit of the new version of an action lost a trait the previous one had, if it did. */
 function actionChange(dep) {
@@ -84440,7 +84444,7 @@ function evaluateOne(dep, policy, now) {
             if (fresh)
                 return { note: `${noteOf(dep, type, via)}, fixes ${fresh.id}` };
             return {
-                ...fail(`${dep.version} was published ${elapsed(now - published)} ago, ` +
+                ...fail(`${dep.version} was published at ${utcMinute(published)}, ` +
                     `under the ${settings.minReleaseAge}-day minimum`),
                 waitUntil: published + settings.minReleaseAge * DAY_MS,
             };
@@ -89772,7 +89776,7 @@ function withPolicyNote(decision, enrollment) {
         return decision;
     return {
         ...decision,
-        summary: `${decision.summary} The policy file is invalid, so no family applies: ${enrollment.policyError}`,
+        summary: `The policy file is invalid, so no family applies: ${enrollment.policyError}\n\n${decision.summary}`,
     };
 }
 /**
@@ -91964,7 +91968,8 @@ async function addDependabotReadyLabel(octokit, ctx) {
  * person pushes to its branch or the scheduled sweep finds it blocked. At open, a pull request
  * that the gate passes is left unrouted. A pull request that only waits for its new versions to age
  * is never routed. A push writes the gate's current reason into the welcome comment of a routed
- * pull request, and says the hold ended once the gate passes it or only waits for age.
+ * pull request or one that waits for age, and rewrites a reason the comment holds once the gate
+ * passes it. The sweep writes a reason only as it routes.
  */
 async function handleDependabotPush(octokit, ctx) {
     if (!ctx.teamsConfig.dependabot?.auto_label || ctx.author !== DEPENDABOT_LOGIN)
@@ -91972,12 +91977,19 @@ async function handleDependabotPush(octokit, ctx) {
     if (!ctx.gateDecision)
         return;
     const alreadyRouted = ctx.labels.some((name) => isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases));
-    if (gatePasses(ctx.gateDecision) || gateCoolsDown(ctx.gateDecision)) {
-        // A reviewer may still read the reason that routed it, so say that the hold ended.
-        if (alreadyRouted && !ctx.unroutedOnly) {
+    if (gatePasses(ctx.gateDecision)) {
+        // A reader may still see why the update waited, so say that the wait ended.
+        if (!ctx.unroutedOnly) {
             await (0, comment_1.postGateReason)(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision, {
                 onlyIfPresent: true,
             });
+        }
+        return;
+    }
+    if (gateCoolsDown(ctx.gateDecision)) {
+        // The sweep leaves the comment as it is: the age in the reason changes every hour.
+        if (!ctx.unroutedOnly) {
+            await (0, comment_1.postGateReason)(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
         }
         return;
     }
@@ -92005,8 +92017,9 @@ async function handleOpened(octokit, ctx) {
             core.info(`Dependabot PR #${ctx.prNumber} passes the gate, so it is not routed for review`);
             return;
         }
-        if (gateCoolsDown(ctx.gateDecision)) {
+        if (ctx.gateDecision && gateCoolsDown(ctx.gateDecision)) {
             core.info(`Dependabot PR #${ctx.prNumber} waits for its new versions to age, so it is not routed yet`);
+            await (0, comment_1.postGateReason)(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
             return;
         }
         await addDependabotReadyLabel(octokit, ctx);

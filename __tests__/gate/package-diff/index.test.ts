@@ -1280,4 +1280,30 @@ describe("describeDependencyDiffs", () => {
 
     expect(report).toBeUndefined();
   });
+
+  it("describes the GitHub Actions bumps from the workflow changes", async () => {
+    const [before, after] = ["1".repeat(40), "2".repeat(40)];
+    const { octokit } = fakeOctokit({
+      [`${before}:action.yml`]: "runs:\n  using: node20\n",
+      [`${after}:action.yml`]: "runs:\n  using: node24\n",
+    });
+    const workflowChanges = [
+      {
+        path: ".github/workflows/ci.yml",
+        status: "modified",
+        patch: `@@ -1 +1 @@\n-  - uses: actions/checkout@${before}\n+  - uses: actions/checkout@${after}`,
+      },
+    ];
+
+    const report = await describeDependencyDiffs(
+      octokit,
+      "o",
+      "r",
+      { ...pull([".github/workflows/ci.yml"]), workflowChanges },
+      [dep("actions/checkout", "7.0.0", "7.0.1", "github_actions")]
+    );
+
+    expect(report).toContain("## GitHub Actions diff");
+    expect(report).toContain("- Runtime changed: `node20` → `node24`.");
+  });
 });

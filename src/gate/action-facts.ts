@@ -38,7 +38,7 @@ async function read<T>(what: string, call: () => Promise<T | undefined>): Promis
 }
 
 /** The repository of an action, `owner/repo/path` read as `owner/repo`, if the name is valid. */
-function repositoryOf(name: string): Repository | undefined {
+export function repositoryOf(name: string): Repository | undefined {
   const [owner, repo] = name.split("/");
   return owner && repo && REPOSITORY_PART.test(owner) && REPOSITORY_PART.test(repo)
     ? { owner, repo }
@@ -50,7 +50,7 @@ interface Verification {
   verified_at?: string | null;
 }
 
-interface Repository {
+export interface Repository {
   owner: string;
   repo: string;
 }
@@ -147,21 +147,22 @@ async function describeVersion(
 }
 
 /**
- * The one ref the patches move `dep` from and to, of the swaps of `actions`, or undefined when
- * they disagree.
+ * The one ref the patches move `dep` from and to, of the swaps of `actions`, with the names in
+ * the swaps, or undefined when the refs disagree. A name can be in a subdirectory of `dep`.
  */
-function onlyRefs(
+export function onlyRefs(
   changes: WorkflowChange[],
   actions: string[],
   dep: DependencyFacts
-): { before: string; after: string } | undefined {
+): { before: string; after: string; names: string[] } | undefined {
   const swaps = changes
     .flatMap((change) => (change.patch ? (refSwaps(change.patch, actions) ?? []) : []))
     .filter((swap) => isUpdated(swap.name, [dep.name]));
   const befores = new Set(swaps.map((swap) => swap.before));
   const afters = new Set(swaps.map((swap) => swap.after));
   if (befores.size !== 1 || afters.size !== 1) return undefined;
-  return { before: [...befores][0], after: [...afters][0] };
+  const names = [...new Set(swaps.map((swap) => swap.name))];
+  return { before: [...befores][0], after: [...afters][0], names };
 }
 
 /**

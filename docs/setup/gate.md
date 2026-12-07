@@ -176,7 +176,7 @@ OSV can't place a version of an action in a range, so for at most 10 actions per
 
 ### Package diff
 
-For a Dependabot pull request that updates pip, uv or npm packages, or Go modules, the gate adds a package diff to the details of the `Bouncer` result. The diff is a report: it doesn't change the decision. The details hold one section for each ecosystem.
+For a Dependabot pull request that updates pip, uv or npm packages, Go modules or GitHub Actions, the gate adds a package diff to the details of the `Bouncer` result. The diff is a report: it doesn't change the decision. The details hold one section for each ecosystem.
 
 For each pip or uv package, the gate downloads the wheel of the previous and of the new version from PyPI and compares them:
 
@@ -234,6 +234,16 @@ The gate skips `.go` files that end in `_test.go` or whose names start with `_` 
 
 The Go diff covers at most 50 modules per pull request, public or not, and asks the GitHub API only about those. It reports the rest as not checked. It shares the five-minute limit with the Python and npm diffs. Once the limit has passed, the gate reads no `go.sum` and asks the API about no repository. The diff lists each module whose repository it didn't ask about as `Not checked, possibly private`.
 
+For a Dependabot pull request that updates GitHub Actions, the gate reads the two refs that the workflow changes move each action between, as described in [GitHub Actions](#github-actions). It lists the files changed between the two refs, counts the files under `.github/` and names the others. When the new ref isn't ahead of the old one, as with a release branch, the gate also compares the refs in reverse, so the list holds every file that differs. For each subdirectory of the action that the workflows use, up to 3, the gate reads `action.yml`, or `action.yaml`, at both refs and reports:
+
+- **Runtime**. A change to `runs.using`, such as `node20` to `node24` or a JavaScript action that becomes a Docker action.
+- **Entry points**. A `pre`, `post`, `pre-entrypoint` or `post-entrypoint` that the new version adds. That code runs before or after the main step, with the same secrets.
+- **Docker image**. A changed image, and an image from a registry that isn't pinned to a `sha256` digest. A `Dockerfile` in the action's repository counts as pinned, since it ships with the commit.
+- **Nested actions**. The actions that the steps of a composite action add, and every nested action that isn't pinned to a commit SHA, new or not. A path in the same repository counts as pinned.
+- **Token inputs**. An input that the new version makes default to `github.token`.
+
+The Actions diff covers at most 10 actions per pull request and reports the rest as not checked. It reports an action without one ref pair as not checked. It shares the five-minute limit with the other diffs and reads nothing once the limit has passed. It doesn't read an `action.yml` over 1 MiB, and it runs no action code.
+
 The gate builds the diff after it posts a new result, so the diff never delays the result. A later run that finds no change builds the diff only when the result has none yet, for example because adding it failed. If the diff fails, the gate logs a warning and leaves the result as it is.
 
 ### Review Router workflow
@@ -252,7 +262,7 @@ Every run of the Review Router App and the Gate App draws on the API budget of i
 | More than 20 repositories or users, without Enterprise | 5,000, plus 50 per repository or user above 20, up to 12,500 |
 | GitHub Enterprise Cloud                                | 15,000                                                       |
 
-A scheduled run uses about 10 calls plus 10 per open pull request, and doesn't start when less than 20% of the budget remains. The Go diff adds up to 20 `go.sum` reads and up to 50 repository lookups to each pull request whose result is new. The OSV check looks up the repository of each Go dependency, up to 100, and shares the answers with the Go diff. Each GitHub Actions update adds about 13 calls per action, for at most 10 actions, on every run that evaluates it. A repository that appears more than once in a run costs one lookup. The gate sweep checks the budget again after every 25 pull requests and stops at the same threshold. It starts one batch further along each hour, so a pull request it skipped comes up within a few runs. Event-driven runs share the budget. The table shows how many open pull requests one hourly schedule handles. The estimates come from the code, not from measurements.
+A scheduled run uses about 10 calls plus 10 per open pull request, and doesn't start when less than 20% of the budget remains. The Go diff adds up to 20 `go.sum` reads and up to 50 repository lookups to each pull request whose result is new. The OSV check looks up the repository of each Go dependency, up to 100, and shares the answers with the Go diff. Each GitHub Actions update adds about 13 calls per action, for at most 10 actions, on every run that evaluates it. The Actions diff adds about 3 calls per action, and at most 14, to each pull request whose result is new. A repository that appears more than once in a run costs one lookup. The gate sweep checks the budget again after every 25 pull requests and stops at the same threshold. It starts one batch further along each hour, so a pull request it skipped comes up within a few runs. Event-driven runs share the budget. The table shows how many open pull requests one hourly schedule handles. The estimates come from the code, not from measurements.
 
 | Budget | Scheduled sweep alone | Leaving half of the budget for event-driven runs |
 | ------ | --------------------- | ------------------------------------------------ |

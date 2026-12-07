@@ -1,6 +1,8 @@
 import * as core from "@actions/core";
 import { Octokit } from "../../types";
+import { WorkflowChange } from "../actions";
 import { DependencyFacts } from "../dependabot";
+import { describeActionDiffs } from "./action-report";
 import { API_TIMEOUT_MS, startTimer, TIME_LIMIT_REASON } from "./format";
 import { describeGoDiffs } from "./go-report";
 import { markPublicModules } from "./go-visibility";
@@ -30,11 +32,15 @@ const MIB = 1024 * 1024;
 const MAX_LOCKFILE_MIB = 32;
 const MAX_GO_SUM_MIB = 8;
 
-/** The pull request a diff covers: both commits of its range and the files it changes. */
+/**
+ * The pull request a diff covers: both commits of its range, the files it changes and the
+ * changes to files under `.github/`.
+ */
 export interface PullRange {
   baseSha: string;
   headSha: string;
   files: string[];
+  workflowChanges?: WorkflowChange[];
 }
 
 function isNotFound(error: unknown): boolean {
@@ -280,8 +286,9 @@ async function goChanges(
  * has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`. Logs each lockfile
  * and `go.sum` it doesn't use with the reason. Starts the time limit that the three diffs share
  * when the first of them has something to read, and once it has passed, reads no lockfile or
- * `go.sum` and looks up no repository. Returns the Python, npm and Go sections as markdown joined
- * by a blank line, or undefined when none has one. Never throws.
+ * `go.sum` and looks up no repository. Describes the GitHub Actions bumps from the refs that
+ * `workflowChanges` move them between. Returns the Python, npm, Go and GitHub Actions sections as
+ * markdown joined by a blank line, or undefined when none has one. Never throws.
  */
 export async function describeDependencyDiffs(
   octokit: Octokit,
@@ -302,6 +309,12 @@ export async function describeDependencyDiffs(
   const go = dependencies.some((dep) => dep.ecosystem === GO_ECOSYSTEM)
     ? await describeGoDiffs(await goChanges(octokit, owner, repo, pull, now), options)
     : undefined;
-  const sections = [python, npm, go].filter((section) => section !== undefined);
+  const actions = await describeActionDiffs(
+    octokit,
+    dependencies,
+    pull.workflowChanges ?? [],
+    options
+  );
+  const sections = [python, npm, go, actions].filter((section) => section !== undefined);
   return sections.length > 0 ? sections.join("\n\n") : undefined;
 }

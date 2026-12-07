@@ -254,7 +254,10 @@ describe("runGate", () => {
         version: "1.1",
       },
     ];
-    jest.mocked(collectFacts).mockResolvedValue(found({ facts: { ...humanFacts, dependencies } }));
+    const workflowChanges = [{ path: ".github/workflows/ci.yml", status: "modified", patch: "@@" }];
+    jest
+      .mocked(collectFacts)
+      .mockResolvedValue(found({ facts: { ...humanFacts, dependencies, workflowChanges } }));
     jest.mocked(describeDependencyDiffs).mockResolvedValue("## Package diff");
     const octokit = fakeOctokit() as unknown as Octokit;
 
@@ -266,7 +269,7 @@ describe("runGate", () => {
       octokit,
       "o",
       "r",
-      { baseSha: "b0", headSha: "h1", files: ["a.txt"] },
+      { baseSha: "b0", headSha: "h1", files: ["a.txt"], workflowChanges },
       dependencies
     );
   });

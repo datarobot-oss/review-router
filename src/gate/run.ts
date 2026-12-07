@@ -119,7 +119,7 @@ function withPolicyNote(decision: GateDecision, enrollment: Enrollment): GateDec
   if (!enrollment.policyError || decision.conclusion === "success") return decision;
   return {
     ...decision,
-    summary: `${decision.summary}\n\nThe policy file is invalid, so no family applies: ${enrollment.policyError}`,
+    summary: `The policy file is invalid, so no family applies: ${enrollment.policyError}\n\n${decision.summary}`,
   };
 }
 

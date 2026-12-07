@@ -1,5 +1,5 @@
 import { ACTIONS_ECOSYSTEM, swapsOnlyRefs, WorkflowChange } from "./actions";
-import { DependencyFacts, evaluateDependencies } from "./dependabot";
+import { DependencyFacts, evaluateDependencies, utcMinute } from "./dependabot";
 import { DependabotPolicy, GatePolicy, matchesAny } from "./policy";
 
 export const DEPENDABOT_LOGIN = "dependabot[bot]";
@@ -7,9 +7,9 @@ const GITHUB_WEB_COMMITTER = "web-flow";
 const DEPENDABOT_BRANCH_PREFIX = "dependabot/";
 export const WORKFLOW_DIRECTORY = ".github/";
 const POLICY_FILE = ".github/review-router.yml";
-const TO_MERGE =
-  "To merge this pull request, approve it. Your approval counts if you have write access and " +
-  "didn't author or commit the change. A new commit needs a new approval.";
+const APPROVAL_COUNTS =
+  "Your approval counts if you have write access and didn't author or commit the change.";
+const TO_PASS = `To pass the gate, approve this pull request. ${APPROVAL_COUNTS} A new commit needs a new approval.`;
 
 export interface CommitFacts {
   authorLogin: string | null;
@@ -120,11 +120,6 @@ function publisherWarning(dependencies: DependencyFacts[]): string | undefined {
   );
 }
 
-/** A time in milliseconds since the epoch as `2026-12-08 07:00 UTC`. */
-function utcMinute(ms: number): string {
-  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-}
-
 function evaluateDependabot(
   facts: GateFacts,
   policy: DependabotPolicy | undefined,
@@ -179,7 +174,7 @@ function evaluateDependabot(
       ok: false,
       why:
         `\`${outside}\` isn't in \`allowed_paths\` in \`${POLICY_FILE}\`, so the gate can't ` +
-        "merge the update on its own.",
+        "pass the update on its own.",
     };
   }
 
@@ -243,33 +238,42 @@ export function decideGate(
   const family = evaluateDependabot(facts, policy.dependabot, now);
   const warning =
     facts.author === DEPENDABOT_LOGIN ? publisherWarning(facts.dependencies) : undefined;
-  const withWarning = (summary: string) => (warning ? `${summary}\n\n${warning}` : summary);
+  // The reasons come first, then what the reader can do.
+  const paragraphs = (...parts: (string | undefined)[]) =>
+    parts.filter((part) => part !== undefined).join("\n\n");
   if (family.ok) {
     return {
       conclusion: "success",
       reason: "dependabot",
       title: "Dependabot update",
-      summary: withWarning(family.summary),
+      summary: paragraphs(family.summary, warning),
     };
   }
   if (family.waitUntil !== undefined) {
+    // A warning asks for a look at the release, so the summary doesn't say that none is needed.
+    const noReview = warning ? "" : " You don't need to review it.";
     return {
       conclusion: "action_required",
       reason: "cooling-down",
       title: "Waiting for new versions to age",
-      summary: withWarning(
-        `${family.why}\n\nThe gate passes this pull request on its first scheduled run after ` +
-          `${utcMinute(family.waitUntil)}, if nothing else changes. You don't need to review it. ` +
-          "To merge it sooner, approve it."
+      summary: paragraphs(
+        family.why,
+        warning,
+        `The gate passes this pull request on its first scheduled run after ` +
+          `${utcMinute(family.waitUntil)}, if nothing else changes.${noReview} ` +
+          `To pass the gate sooner, approve it. ${APPROVAL_COUNTS}`
       ),
     };
   }
 
-  const why = facts.author === DEPENDABOT_LOGIN ? `${family.why}\n\n` : "";
   return {
     conclusion: "action_required",
     reason: "needs-approval",
     title: "Waiting for an approval",
-    summary: withWarning(`${why}${TO_MERGE}`),
+    summary: paragraphs(
+      facts.author === DEPENDABOT_LOGIN ? family.why : undefined,
+      warning,
+      TO_PASS
+    ),
   };
 }

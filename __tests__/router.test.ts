@@ -3387,28 +3387,52 @@ describe("routing a Dependabot pull request by the gate's decision", () => {
       expect(comment.postGateReason).toHaveBeenCalledWith(mockOctokit, "org", "repo", 42, waits);
     });
 
-    it("says why the pull request waits while the gate waits for new versions to age", async () => {
-      await pushed({ gateDecision: coolsDown });
-      await pushed({ labels: ["dependencies", "Ready for Review"], gateDecision: coolsDown });
+    it.each([
+      ["an unrouted", ["dependencies"]],
+      ["a routed", ["dependencies", "Ready for Review"]],
+    ])(
+      "says why %s pull request waits while the gate waits for new versions to age",
+      async (_state, labels) => {
+        await pushed({ labels, gateDecision: coolsDown });
 
-      expect(comment.postGateReason).toHaveBeenCalledTimes(2);
-      expect(comment.postGateReason).toHaveBeenCalledWith(
-        mockOctokit,
-        "org",
-        "repo",
-        42,
-        coolsDown
-      );
-    });
+        expect(comment.postGateReason).toHaveBeenCalledWith(
+          mockOctokit,
+          "org",
+          "repo",
+          42,
+          coolsDown
+        );
+      }
+    );
 
-    it("rewrites a reason the comment holds once the gate passes it, routed or not", async () => {
-      await pushed({ gateDecision: passes });
-      await pushed({ labels: ["dependencies", "Ready for Review"], gateDecision: passes });
+    it.each([
+      ["an unrouted", ["dependencies"]],
+      ["a routed", ["dependencies", "Ready for Review"]],
+    ])(
+      "rewrites only a reason the comment holds once the gate passes %s pull request",
+      async (_state, labels) => {
+        await pushed({ labels, gateDecision: passes });
 
-      expect(comment.postGateReason).toHaveBeenCalledTimes(2);
-      expect(comment.postGateReason).toHaveBeenCalledWith(mockOctokit, "org", "repo", 42, passes, {
-        onlyIfPresent: true,
-      });
+        expect(comment.postGateReason).toHaveBeenCalledWith(
+          mockOctokit,
+          "org",
+          "repo",
+          42,
+          passes,
+          {
+            onlyIfPresent: true,
+          }
+        );
+      }
+    );
+
+    it.each([
+      ["waits for new versions to age", coolsDown],
+      ["passes it", passes],
+    ])("adds no label while the gate %s", async (_state, gateDecision) => {
+      await pushed({ gateDecision });
+
+      expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
     });
 
     it("counts an alias of the ready label as already routed", async () => {

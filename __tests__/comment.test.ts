@@ -159,12 +159,12 @@ describe("buildGateReason", () => {
       conclusion: "action_required",
       reason: "cooling-down",
       title: "Waiting for new versions to age",
-      summary: "`boto3`: 1.44.19 was published 2 days ago, under the 3-day minimum.",
+      summary: "`boto3`: 1.44.19 was published at 2026-12-05 07:00 UTC, under the 3-day minimum.",
     });
 
     expect(reason).toBe(
       "**This Dependabot update waits for its new versions to age**\n\n" +
-        "`boto3`: 1.44.19 was published 2 days ago, under the 3-day minimum.\n\n" +
+        "`boto3`: 1.44.19 was published at 2026-12-05 07:00 UTC, under the 3-day minimum.\n\n" +
         FOOTER
     );
   });

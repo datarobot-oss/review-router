@@ -479,22 +479,22 @@ describe("GitHub Actions updates", () => {
 });
 
 describe("explanations", () => {
-  const TO_MERGE =
-    "To merge this pull request, approve it. Your approval counts if you have write access " +
+  const TO_PASS =
+    "To pass the gate, approve this pull request. Your approval counts if you have write access " +
     "and didn't author or commit the change. A new commit needs a new approval.";
 
-  it("says why the update needs a person first, then how to merge it", () => {
+  it("says why the update needs a person first, then how to pass the gate", () => {
     const decision = decideGate(dependabotFacts({ files: ["src/app.py"] }), policy);
 
     expect(decision.title).toBe("Waiting for an approval");
     expect(decision.summary).toBe(
       "`src/app.py` isn't in `allowed_paths` in `.github/review-router.yml`, so the gate " +
-        `can't merge the update on its own.\n\n${TO_MERGE}`
+        `can't pass the update on its own.\n\n${TO_PASS}`
     );
   });
 
-  it("only says how to merge a pull request from a person", () => {
-    expect(decideGate(humanFacts(), policy).summary).toBe(TO_MERGE);
+  it("only says how to pass the gate for a pull request from a person", () => {
+    expect(decideGate(humanFacts(), policy).summary).toBe(TO_PASS);
   });
 
   it("names the approver on a pass", () => {
@@ -522,9 +522,10 @@ describe("young versions", () => {
       reason: "cooling-down",
       title: "Waiting for new versions to age",
       summary:
-        "`pypdf`: 6.0.1 was published 5 hours ago, under the 3-day minimum.\n\n" +
+        "`pypdf`: 6.0.1 was published at 2026-12-05 07:00 UTC, under the 3-day minimum.\n\n" +
         "The gate passes this pull request on its first scheduled run after 2026-12-08 07:00 UTC, " +
-        "if nothing else changes. You don't need to review it. To merge it sooner, approve it.",
+        "if nothing else changes. You don't need to review it. To pass the gate sooner, approve " +
+        "it. Your approval counts if you have write access and didn't author or commit the change.",
     });
   });
 
@@ -571,11 +572,31 @@ describe("npm publisher warning", () => {
     expect(decision.summary).toContain(`\n\n${WARNING}`);
   });
 
-  it("warns the person who has to approve an update that waits for one", () => {
+  it("warns the person who has to approve an update that waits for one, before how to pass", () => {
     const decision = decideGate(npmFacts("alice", "mallory", { files: ["src/app.py"] }), npmPolicy);
 
     expect(decision.reason).toBe("needs-approval");
-    expect(decision.summary).toContain(WARNING);
+    expect(decision.summary).toContain(
+      `${WARNING}\n\nTo pass the gate, approve this pull request.`
+    );
+  });
+
+  it("doesn't say that a waiting update needs no review when it warns", () => {
+    const NOW = Date.parse("2026-12-05T12:00:00Z");
+    const young = {
+      ...npmDependency("alice", "mallory"),
+      released: { publishedAt: NOW - 3_600_000, provenance: false, publisher: "mallory" },
+    };
+
+    const decision = decideGate(
+      npmFacts("alice", "mallory", { dependencies: [young] }),
+      npmPolicy,
+      NOW
+    );
+
+    expect(decision.reason).toBe("cooling-down");
+    expect(decision.summary).toContain(`${WARNING}\n\nThe gate passes this pull request`);
+    expect(decision.summary).not.toContain("You don't need to review it.");
   });
 
   it.each([

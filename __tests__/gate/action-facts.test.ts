@@ -1,9 +1,12 @@
+import * as core from "@actions/core";
 import { addActionAdvisories, addActionFacts } from "../../src/gate/action-facts";
 import { WorkflowChange } from "../../src/gate/actions";
 import { DependencyFacts } from "../../src/gate/dependabot";
 import { Octokit } from "../../src/types";
 
 jest.mock("@actions/core");
+
+beforeEach(() => jest.clearAllMocks());
 
 const OLD = "1111111111111111111111111111111111111111";
 const NEW = "2222222222222222222222222222222222222222";
@@ -40,17 +43,22 @@ interface Repo {
   releases?: Record<string, { published_at: string; immutable: boolean }>;
   /** Commit SHA to the status of a compare from the default branch. */
   compares?: Record<string, string>;
+  /** A call, as `calls` records it, that fails with a 500. */
+  failing?: string;
 }
 
 const notFound = () => Object.assign(new Error("Not Found"), { status: 404 });
 
 function fakeOctokit(repo: Repo, failWith?: Error) {
+  const calls: string[] = [];
   const answer = <T>(value: T | undefined) => {
     if (failWith) throw failWith;
+    if (calls[calls.length - 1] === repo.failing) {
+      throw Object.assign(new Error("Server Error"), { status: 500 });
+    }
     if (value === undefined) throw notFound();
     return { data: value };
   };
-  const calls: string[] = [];
   const octokit = {
     rest: {
       repos: {
@@ -231,6 +239,59 @@ describe("addActionFacts", () => {
     expect(result.released).toBeUndefined();
   });
 
+  it.each([
+    ["the tag", "ref tags/v7.0.1"],
+    ["the release", "release v7.0.1"],
+    ["the comparison with the default branch", `compare main...${NEW}`],
+  ])("leaves the facts unknown when reading %s fails", async (_what, failing) => {
+    const result = await factsFor({ ...healthy(), failing });
+
+    expect(result.released).toBeUndefined();
+    expect(result.previousRelease).toMatchObject({ action: { immutable: true } });
+  });
+
+  it("logs a failed lookup but not a missing one", async () => {
+    const missing = healthy();
+    delete missing.commits![NEW];
+
+    await factsFor(missing);
+    expect(core.info).not.toHaveBeenCalled();
+
+    await factsFor({ ...healthy(), failing: `commit ${NEW}` });
+    expect(core.info).toHaveBeenCalledWith(expect.stringContaining("Server Error"));
+  });
+
+  it("reads each action of a file that swaps several", async () => {
+    const { octokit } = fakeOctokit(healthy());
+    const change: WorkflowChange = {
+      path: ".github/workflows/ci.yml",
+      status: "modified",
+      patch: [
+        "@@ -1,2 +1,2 @@",
+        `-      - uses: actions/checkout@${OLD}`,
+        `-      - uses: actions/setup-node@${OLD}`,
+        `+      - uses: actions/checkout@${NEW}`,
+        `+      - uses: actions/setup-node@${NEW}`,
+      ].join("\n"),
+    };
+    const deps = [checkout(), checkout({ name: "actions/setup-node" })];
+
+    const result = await addActionFacts(octokit, deps, [change]);
+
+    expect(result.map((dep) => dep.released?.action?.matchesTag)).toEqual([true, true]);
+  });
+
+  it.each(["checkout", "../admin", "actions/.."])(
+    "looks up nothing for %j, which isn't a GitHub repository",
+    async (name) => {
+      const { octokit, calls } = fakeOctokit(healthy());
+
+      await addActionFacts(octokit, [checkout({ name })], [swapIn(OLD, NEW, name)]);
+
+      expect(calls).toEqual([]);
+    }
+  );
+
   it("looks up nothing for an action whose refs disagree between files", async () => {
     const { octokit, calls } = fakeOctokit(healthy());
     const changes = [swapIn(OLD, NEW), swapIn(OLD, OTHER)];
@@ -348,6 +409,14 @@ describe("addActionAdvisories", () => {
 
     expect(result.advisories).toBeUndefined();
     expect(result.malicious).toBeUndefined();
+  });
+
+  it("asks nothing about a name that isn't a GitHub repository", async () => {
+    const { octokit, list } = fakeAdvisories([]);
+
+    await addActionAdvisories(octokit, [checkout({ name: "../admin" })]);
+
+    expect(list).not.toHaveBeenCalled();
   });
 
   it("asks nothing about other ecosystems", async () => {

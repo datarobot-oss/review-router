@@ -373,7 +373,7 @@ describe("collectFacts", () => {
     expect(addReleaseFacts).toHaveBeenCalledTimes(1);
   });
 
-  it("adds the GitHub advisories of the actions, with or without the release facts", async () => {
+  it("adds the GitHub advisories of the actions even without the release facts", async () => {
     jest
       .mocked(addActionAdvisories)
       .mockImplementation(async (_octokit, deps) => deps.map((dep) => ({ ...dep, malicious: [] })));

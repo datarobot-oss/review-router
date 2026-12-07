@@ -599,7 +599,7 @@ describe("evaluateDependencies with release facts", () => {
         ACTIONS
       );
 
-      expect(result.ok).toBe(false);
+      expect(failed(result)).toContain("isn't the commit its tag names");
     });
   });
 

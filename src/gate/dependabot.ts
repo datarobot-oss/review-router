@@ -405,7 +405,8 @@ function noteOf(dep: DependencyFacts, type: UpdateType, via: string): string {
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
  * of them pass. A pull request with more dependencies than the OSV check covers fails. A new
- * version that OSV lists as malicious fails whatever the rules say. A rule with the action
+ * version that OSV lists as malicious, or that a GitHub advisory marks as embedded malicious code,
+ * fails whatever the rules say. A rule with the action
  * `human` beats every other rule. Otherwise the first matching rule decides, and a dependency no
  * rule matches follows the defaults. The release age counts to `now` and is checked last, so a
  * verdict with `waitUntil` means every failing dependency is only too young.

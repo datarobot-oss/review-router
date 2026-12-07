@@ -160,9 +160,10 @@ export async function addAdvisories(
 }
 
 /**
- * Describes the OSV advisories of the bumps of pip, uv, npm and Go: a line for each new version
- * that OSV lists as malicious or vulnerable, then the bumps with no advisory and the bumps not
- * checked. Returns markdown, or undefined when no bump is of those ecosystems.
+ * Describes the OSV advisories of the bumps of pip, uv, npm and Go, and the GitHub advisories of
+ * the bumps of GitHub Actions: a line for each new version listed as malicious or vulnerable,
+ * then the bumps with no advisory and the bumps not checked. Returns markdown, or undefined when
+ * no bump is of those ecosystems.
  */
 export function describeAdvisories(dependencies: DependencyFacts[]): string | undefined {
   const covered = dependencies.filter(

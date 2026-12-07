@@ -1,5 +1,6 @@
 import { Octokit } from "../types";
 import { addAdvisories } from "./advisories";
+import { addActionAdvisories, addActionFacts } from "./action-facts";
 import { addCompatibility } from "./compat";
 import {
   CommitFacts,
@@ -175,8 +176,10 @@ export async function collectFacts(
   }
   if (dependencies.length > 0) {
     dependencies = await addAdvisories(dependencies, { publicGoModules });
+    dependencies = await addActionAdvisories(octokit, dependencies);
     if (options.fetchReleases) {
       dependencies = await addReleaseFacts(dependencies, { publicGoModules });
+      dependencies = await addActionFacts(octokit, dependencies, workflowChanges);
       dependencies = await addFixFacts(dependencies);
     }
   }

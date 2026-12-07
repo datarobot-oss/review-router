@@ -109,6 +109,18 @@ describe("addFixFacts", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it("asks nothing about a bump of an ecosystem OSV doesn't cover", async () => {
+    const fetchFn = fake([]);
+
+    const [result] = await addFixFacts(
+      [dep({ name: "actions/checkout", ecosystem: "github_actions" })],
+      { fetchFn }
+    );
+
+    expect(result.fixes).toBeUndefined();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("finds no fix when the previous version can't be compared with the ranges", async () => {
     const fetchFn = fake([[GHSA]], known());
 

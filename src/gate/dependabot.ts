@@ -1,4 +1,5 @@
 import * as yaml from "js-yaml";
+import { ACTIONS_ECOSYSTEM } from "./actions";
 import { isMalicious, MAX_ADVISORY_QUERIES } from "./advisories";
 import {
   DependabotPolicy,
@@ -27,7 +28,22 @@ const DAY_MS = 24 * HOUR_MS;
 // can't look up follows `unknown_release_age`.
 const RELEASE_ECOSYSTEMS = new Set(["pip", "uv", "npm_and_yarn", "go_modules", "github_actions"]);
 
-/** What deps.dev and the npm registry say about one version of a package. */
+/** What GitHub says about the commit that one version of an action runs. */
+export interface ActionCommit {
+  /** True when GitHub verified the signature of the commit. */
+  signed: boolean;
+  /** True when the version has an immutable release whose tag names the commit. */
+  immutable: boolean;
+  /** True when the commit is in the history of the default branch of the action's repository. */
+  onDefaultBranch: boolean;
+  /** False when the pull request pins another commit than the version's tag names. */
+  matchesTag?: boolean;
+}
+
+/**
+ * What deps.dev and the npm registry say about one version of a package, or GitHub about one
+ * version of an action.
+ */
 export interface VersionRelease {
   /** Publish time in milliseconds since the epoch. Missing when it is unknown. */
   publishedAt?: number;
@@ -37,6 +53,8 @@ export interface VersionRelease {
   sourceRepository?: string;
   /** The npm user that published the version. */
   publisher?: string;
+  /** The commit of a GitHub Actions version. `provenance` is false for an action. */
+  action?: ActionCommit;
 }
 
 /** A known vulnerability of the previous version that the new version no longer has. */
@@ -62,8 +80,10 @@ export interface DependencyFacts {
   previous?: string;
   /** Dependabot compatibility score. Missing when it is unknown. */
   compatibility?: number;
-  /** OSV advisory IDs of the new version. Missing when they weren't checked. */
+  /** Advisory IDs of the new version, from OSV or for an action from GitHub. Missing when they weren't checked. */
   advisories?: string[];
+  /** The advisories among `advisories` that mark embedded malicious code, besides OSV's `MAL-` IDs. */
+  malicious?: string[];
   /** The new version. Missing when it wasn't looked up or is unknown. */
   released?: VersionRelease;
   /** The previous version. Missing when it wasn't looked up or is unknown. */
@@ -252,8 +272,33 @@ function elapsed(ms: number): string {
   return `${Math.floor(ms / DAY_MS)} days`;
 }
 
-/** Why the new version lost the provenance or the source repository of the previous one, if it did. */
+/** Why the commit of the new version of an action lost a trait the previous one had, if it did. */
+function actionChange(dep: DependencyFacts): string | undefined {
+  const before = dep.previousRelease?.action;
+  const after = dep.released?.action;
+  if (!before || !after) return undefined;
+  if (before.signed && !after.signed) {
+    return `${dep.version} has an unsigned commit, ${dep.previous} had a signed one`;
+  }
+  if (before.immutable && !after.immutable) {
+    return `${dep.version} has no immutable release, ${dep.previous} had one`;
+  }
+  if (before.onDefaultBranch && !after.onDefaultBranch) {
+    return `${dep.version} is not on the default branch, ${dep.previous} was`;
+  }
+  return undefined;
+}
+
+/**
+ * Why the new version lost the provenance or the source repository of the previous one, if it
+ * did. For an action, also a pinned commit that the version's tag doesn't name.
+ */
 function provenanceChange(dep: DependencyFacts): string | undefined {
+  if (dep.released?.action?.matchesTag === false) {
+    return `the pinned commit of ${dep.version} isn't the commit its tag names`;
+  }
+  const action = actionChange(dep);
+  if (action) return action;
   const before = dep.previousRelease;
   const after = dep.released;
   if (!before || !after) return undefined;
@@ -273,9 +318,13 @@ function evaluateOne(
   now: number
 ): DependencyResult {
   // A known malicious version waits for a person whatever the rules say.
-  const malicious = dep.advisories?.filter(isMalicious) ?? [];
+  const malicious = [...(dep.advisories?.filter(isMalicious) ?? []), ...(dep.malicious ?? [])];
   if (malicious.length > 0) {
-    return { reason: `OSV lists ${dep.version} as malicious (${malicious.join(", ")})`, note: "" };
+    const source = dep.ecosystem === ACTIONS_ECOSYSTEM ? "GitHub" : "OSV";
+    return {
+      reason: `${source} lists ${dep.version} as malicious (${malicious.join(", ")})`,
+      note: "",
+    };
   }
 
   // Rules match on the type under the defaults, so a rule can't change what it is matched on.
@@ -356,7 +405,8 @@ function noteOf(dep: DependencyFacts, type: UpdateType, via: string): string {
 /**
  * Decides every dependency of a pull request on its own. The pull request passes only when all
  * of them pass. A pull request with more dependencies than the OSV check covers fails. A new
- * version that OSV lists as malicious fails whatever the rules say. A rule with the action
+ * version that OSV lists as malicious, or that a GitHub advisory marks as embedded malicious code,
+ * fails whatever the rules say. A rule with the action
  * `human` beats every other rule. Otherwise the first matching rule decides, and a dependency no
  * rule matches follows the defaults. The release age counts to `now` and is checked last, so a
  * verdict with `waitUntil` means every failing dependency is only too young.

@@ -1,4 +1,4 @@
-import { swapsOnlyRefs } from "../../src/gate/actions";
+import { refSwaps, swapsOnlyRefs } from "../../src/gate/actions";
 
 const OLD = "a1d282b36b6f3519aa1f3fc636f609c47dddb294";
 const NEW = "bbc44d14a204704ccc493733616cd1e93a0321ec";
@@ -145,5 +145,27 @@ describe("swapsOnlyRefs", () => {
 
   it("refuses a patch without a change", () => {
     expect(swapsOnlyRefs(patch(), ["actions/checkout"])).toBe(false);
+  });
+});
+
+describe("refSwaps", () => {
+  it("lists the action and both refs of each swap", () => {
+    const change = patch(
+      `-      - uses: github/codeql-action/init@${OLD} # v4.1.0`,
+      `-      - uses: actions/checkout@v6`,
+      `+      - uses: github/codeql-action/init@${NEW} # v4.2.0`,
+      `+      - uses: actions/checkout@v7`
+    );
+
+    expect(refSwaps(change, ["github/codeql-action", "actions/checkout"])).toEqual([
+      { name: "github/codeql-action/init", before: OLD, after: NEW },
+      { name: "actions/checkout", before: "v6", after: "v7" },
+    ]);
+  });
+
+  it("lists nothing for a patch that changes more than refs", () => {
+    const change = patch(`+      - uses: actions/checkout@${NEW}`);
+
+    expect(refSwaps(change, ["actions/checkout"])).toBeUndefined();
   });
 });

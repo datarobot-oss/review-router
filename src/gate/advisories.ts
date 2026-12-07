@@ -1,4 +1,5 @@
 import * as core from "@actions/core";
+import { ACTIONS_ECOSYSTEM } from "./actions";
 import { DependencyFacts } from "./dependabot";
 import { code, listed } from "./package-diff/format";
 
@@ -159,12 +160,15 @@ export async function addAdvisories(
 }
 
 /**
- * Describes the OSV advisories of the bumps of pip, uv, npm and Go: a line for each new version
- * that OSV lists as malicious or vulnerable, then the bumps with no advisory and the bumps not
- * checked. Returns markdown, or undefined when no bump is of those ecosystems.
+ * Describes the OSV advisories of the bumps of pip, uv, npm and Go, and the GitHub advisories of
+ * the bumps of GitHub Actions: a line for each new version listed as malicious or vulnerable,
+ * then the bumps with no advisory and the bumps not checked. Returns markdown, or undefined when
+ * no bump is of those ecosystems.
  */
 export function describeAdvisories(dependencies: DependencyFacts[]): string | undefined {
-  const covered = dependencies.filter((dep) => OSV_ECOSYSTEMS.has(dep.ecosystem));
+  const covered = dependencies.filter(
+    (dep) => OSV_ECOSYSTEMS.has(dep.ecosystem) || dep.ecosystem === ACTIONS_ECOSYSTEM
+  );
   if (covered.length === 0) return undefined;
   const lines: string[] = [];
   const clean: string[] = [];
@@ -179,8 +183,9 @@ export function describeAdvisories(dependencies: DependencyFacts[]): string | un
       clean.push(dep.name);
       continue;
     }
-    const malicious = advisories.filter(isMalicious);
-    const vulnerabilities = advisories.filter((id) => !isMalicious(id));
+    const marked = new Set(dep.malicious ?? []);
+    const malicious = advisories.filter((id) => isMalicious(id) || marked.has(id));
+    const vulnerabilities = advisories.filter((id) => !malicious.includes(id));
     const parts: string[] = [];
     if (malicious.length > 0) parts.push(`malicious, ${listed(malicious, MAX_NAMES)}.`);
     if (vulnerabilities.length > 0) {
@@ -196,7 +201,7 @@ export function describeAdvisories(dependencies: DependencyFacts[]): string | un
   return [
     "## Known advisories",
     "",
-    "From [OSV](https://osv.dev), for the new version of each bump. A malicious version waits for a person. Known vulnerabilities are report only.",
+    "From [OSV](https://osv.dev), and for GitHub Actions from the [GitHub Advisory Database](https://github.com/advisories), for the new version of each bump. A malicious version waits for a person. Known vulnerabilities are report only.",
     "",
     parts.join("\n\n"),
   ].join("\n");

@@ -479,11 +479,22 @@ describe("GitHub Actions updates", () => {
 });
 
 describe("explanations", () => {
-  it("tells a person what is needed and why the family did not apply", () => {
+  const TO_MERGE =
+    "To merge this pull request, approve it. Your approval counts if you have write access " +
+    "and didn't author or commit the change. A new commit needs a new approval.";
+
+  it("says why the update needs a person first, then how to merge it", () => {
     const decision = decideGate(dependabotFacts({ files: ["src/app.py"] }), policy);
+
     expect(decision.title).toBe("Waiting for an approval");
-    expect(decision.summary).toContain("write access");
-    expect(decision.summary).toContain("src/app.py");
+    expect(decision.summary).toBe(
+      "`src/app.py` isn't in `allowed_paths` in `.github/review-router.yml`, so the gate " +
+        `can't merge the update on its own.\n\n${TO_MERGE}`
+    );
+  });
+
+  it("only says how to merge a pull request from a person", () => {
+    expect(decideGate(humanFacts(), policy).summary).toBe(TO_MERGE);
   });
 
   it("names the approver on a pass", () => {
@@ -511,9 +522,9 @@ describe("young versions", () => {
       reason: "cooling-down",
       title: "Waiting for new versions to age",
       summary:
-        "`pypdf`: 6.0.1 was published 5 hours ago, under the 3-day minimum. " +
-        "The gate passes the pull request on its first scheduled run after 2026-12-08 07:00 UTC, " +
-        "if nothing else changes. A person with write access can approve it sooner.",
+        "`pypdf`: 6.0.1 was published 5 hours ago, under the 3-day minimum.\n\n" +
+        "The gate passes this pull request on its first scheduled run after 2026-12-08 07:00 UTC, " +
+        "if nothing else changes. You don't need to review it. To merge it sooner, approve it.",
     });
   });
 

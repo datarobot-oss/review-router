@@ -136,23 +136,25 @@ describe("buildOwnershipComment", () => {
 });
 
 describe("buildGateReason", () => {
-  it("states the gate's reasons and points to the check details", () => {
+  const FOOTER =
+    "For the known advisories and the package diff, see the details of the `Bouncer` check.";
+
+  it("asks for a review when the gate waits for a person", () => {
     const reason = buildGateReason({
       conclusion: "action_required",
       reason: "needs-approval",
       title: "Waiting for an approval",
-      summary:
-        "A person with write access, other than the author and committers, must approve the latest commit. `uuid`: the compatibility score 69% is below 70%.",
+      summary: "`uuid`: the compatibility score 69% is below 70%.\n\nTo merge it, approve it.",
     });
 
     expect(reason).toBe(
-      "**Why this update needs a person**\n\nA person with write access, other than the author and committers, must approve the latest commit. `uuid`: the compatibility score 69% is below 70%.\n\nThe details of the `Bouncer` check list the advisories and the package diff."
+      "**This Dependabot update needs your review**\n\n" +
+        "`uuid`: the compatibility score 69% is below 70%.\n\nTo merge it, approve it.\n\n" +
+        FOOTER
     );
   });
-});
 
-describe("buildGateReason once the hold ended", () => {
-  it("says the gate no longer needs a person, with its current summary", () => {
+  it("says that an update waits for its new versions to age", () => {
     const reason = buildGateReason({
       conclusion: "action_required",
       reason: "cooling-down",
@@ -161,7 +163,24 @@ describe("buildGateReason once the hold ended", () => {
     });
 
     expect(reason).toBe(
-      "**The gate no longer needs a person for this update**\n\n`boto3`: 1.44.19 was published 2 days ago, under the 3-day minimum.\n\nThe details of the `Bouncer` check list the advisories and the package diff."
+      "**This Dependabot update waits for its new versions to age**\n\n" +
+        "`boto3`: 1.44.19 was published 2 days ago, under the 3-day minimum.\n\n" +
+        FOOTER
+    );
+  });
+
+  it("says that the gate passed the update", () => {
+    const reason = buildGateReason({
+      conclusion: "success",
+      reason: "dependabot",
+      title: "Dependabot update",
+      summary: "Dependabot updates inside the policy: `boto3` (patch).",
+    });
+
+    expect(reason).toBe(
+      "**The gate passed this Dependabot update**\n\n" +
+        "Dependabot updates inside the policy: `boto3` (patch).\n\n" +
+        FOOTER
     );
   });
 });

@@ -6,6 +6,10 @@ export const DEPENDABOT_LOGIN = "dependabot[bot]";
 const GITHUB_WEB_COMMITTER = "web-flow";
 const DEPENDABOT_BRANCH_PREFIX = "dependabot/";
 export const WORKFLOW_DIRECTORY = ".github/";
+const POLICY_FILE = ".github/review-router.yml";
+const TO_MERGE =
+  "To merge this pull request, approve it. Your approval counts if you have write access and " +
+  "didn't author or commit the change. A new commit needs a new approval.";
 
 export interface CommitFacts {
   authorLogin: string | null;
@@ -170,7 +174,14 @@ function evaluateDependabot(
     return { ok: false, why: `It changes \`${workflow}\`${beyond}.` };
   }
   const outside = facts.files.find((file) => !matchesAny(file, policy.allowedPaths));
-  if (outside) return { ok: false, why: `\`${outside}\` is outside the allowed paths.` };
+  if (outside) {
+    return {
+      ok: false,
+      why:
+        `\`${outside}\` isn't in \`allowed_paths\` in \`${POLICY_FILE}\`, so the gate can't ` +
+        "merge the update on its own.",
+    };
+  }
 
   const dependencies = evaluateDependencies(facts.dependencies, policy, now);
   if (!dependencies.ok) return dependencies;
@@ -247,20 +258,18 @@ export function decideGate(
       reason: "cooling-down",
       title: "Waiting for new versions to age",
       summary: withWarning(
-        `${family.why} The gate passes the pull request on its first scheduled run after ` +
-          `${utcMinute(family.waitUntil)}, if nothing else changes. A person with write access ` +
-          "can approve it sooner."
+        `${family.why}\n\nThe gate passes this pull request on its first scheduled run after ` +
+          `${utcMinute(family.waitUntil)}, if nothing else changes. You don't need to review it. ` +
+          "To merge it sooner, approve it."
       ),
     };
   }
 
-  const why = facts.author === DEPENDABOT_LOGIN ? ` ${family.why}` : "";
+  const why = facts.author === DEPENDABOT_LOGIN ? `${family.why}\n\n` : "";
   return {
     conclusion: "action_required",
     reason: "needs-approval",
     title: "Waiting for an approval",
-    summary: withWarning(
-      `A person with write access, other than the author and committers, must approve the latest commit.${why}`
-    ),
+    summary: withWarning(`${why}${TO_MERGE}`),
   };
 }

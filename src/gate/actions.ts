@@ -18,14 +18,24 @@ const USES_LINE =
 interface UsesLine {
   prefix: string;
   name: string;
+  ref: string;
+}
+
+/** One `uses:` line whose ref a patch replaces in place. */
+export interface RefSwap {
+  /** The action as the line names it, with a subdirectory if it has one. */
+  name: string;
+  before: string;
+  after: string;
 }
 
 function readUses(line: string): UsesLine | undefined {
   const match = USES_LINE.exec(line.trimEnd());
-  return match ? { prefix: match[1], name: match[3] } : undefined;
+  return match ? { prefix: match[1], name: match[3], ref: match[4] } : undefined;
 }
 
-function isUpdated(name: string, actions: string[]): boolean {
+/** True when `name` is one of `actions` or an action in a subdirectory of one. */
+export function isUpdated(name: string, actions: string[]): boolean {
   const lower = name.toLowerCase();
   return actions.some((action) => {
     const updated = action.toLowerCase();
@@ -34,14 +44,14 @@ function isUpdated(name: string, actions: string[]): boolean {
 }
 
 /**
- * True when every change in a file's patch replaces a `uses:` line of one of `actions` in place,
- * with the same indentation and action, so only the ref and its comment differ. False for
- * a patch with no change.
+ * The swaps of a file's patch when every change in it replaces a `uses:` line of one of `actions`
+ * in place, with the same indentation and action, so only the ref and its comment differ.
+ * Undefined for any other change, and empty for a patch with no change.
  */
-export function swapsOnlyRefs(patch: string, actions: string[]): boolean {
+export function refSwaps(patch: string, actions: string[]): RefSwap[] | undefined {
+  const swaps: RefSwap[] = [];
   let removed: string[] = [];
   let added: string[] = [];
-  let swaps = 0;
 
   const closeBlock = (): boolean => {
     if (removed.length !== added.length) return false;
@@ -57,8 +67,8 @@ export function swapsOnlyRefs(patch: string, actions: string[]): boolean {
       ) {
         return false;
       }
+      swaps.push({ name: after.name, before: before.ref, after: after.ref });
     }
-    swaps += removed.length;
     removed = [];
     added = [];
     return true;
@@ -71,8 +81,13 @@ export function swapsOnlyRefs(patch: string, actions: string[]): boolean {
     } else if (line.startsWith("+")) {
       added.push(line.slice(1));
     } else if (!closeBlock()) {
-      return false;
+      return undefined;
     }
   }
-  return closeBlock() && swaps > 0;
+  return closeBlock() ? swaps : undefined;
+}
+
+/** True when the patch changes something and every change is a ref swap of `actions`. */
+export function swapsOnlyRefs(patch: string, actions: string[]): boolean {
+  return (refSwaps(patch, actions)?.length ?? 0) > 0;
 }

@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import {
+  ActionCommit,
   DependencyFacts,
   deriveUpdateType,
   evaluateDependencies,
@@ -292,6 +293,27 @@ describe("evaluateDependencies with the defaults", () => {
     expect(failed(result)).toBe("`evil`: OSV lists 1.0.1 as malicious (MAL-2025-1).");
   });
 
+  it("sends an action that GitHub lists as malicious code to a person", () => {
+    const result = evaluateDependencies(
+      [
+        dep({
+          name: "tj-actions/changed-files",
+          ecosystem: "github_actions",
+          version: "45.0.7",
+          advisories: ["GHSA-mrrh-fwg8-r2c3"],
+          malicious: ["GHSA-mrrh-fwg8-r2c3"],
+        }),
+      ],
+      policy(
+        "  defaults:\n    ecosystems: [github_actions]\n  rules:\n    - match: { dependency: '*' }\n      action: pass"
+      )
+    );
+
+    expect(failed(result)).toBe(
+      "`tj-actions/changed-files`: GitHub lists 45.0.7 as malicious (GHSA-mrrh-fwg8-r2c3)."
+    );
+  });
+
   it("sends a pull request with more dependencies than the OSV check covers to a person", () => {
     const many = Array.from({ length: 101 }, (_, i) => dep({ name: `p${i}` }));
 
@@ -530,6 +552,55 @@ describe("evaluateDependencies with release facts", () => {
 
   it("passes a version without provenance when the previous version is unknown", () => {
     expect(at({ previousRelease: undefined }).ok).toBe(true);
+  });
+
+  describe("for a GitHub Action", () => {
+    const ACTIONS = "  defaults:\n    ecosystems: [github_actions]";
+    const commit = { signed: true, immutable: true, onDefaultBranch: true };
+    const action = (released: Partial<ActionCommit>, previous: ActionCommit = commit) =>
+      at(
+        {
+          name: "actions/checkout",
+          ecosystem: "github_actions",
+          version: "7.0.1",
+          previous: "7.0.0",
+          released: { ...LONG_AGO, action: { ...commit, matchesTag: true, ...released } },
+          previousRelease: { provenance: false, action: previous },
+        },
+        ACTIONS
+      );
+
+    it("passes a version that kept every trait of the previous one", () => {
+      expect(action({}).ok).toBe(true);
+    });
+
+    it.each([
+      [{ matchesTag: false }, "the pinned commit of 7.0.1 isn't the commit its tag names"],
+      [{ signed: false }, "7.0.1 has an unsigned commit, 7.0.0 had a signed one"],
+      [{ immutable: false }, "7.0.1 has no immutable release, 7.0.0 had one"],
+      [{ onDefaultBranch: false }, "7.0.1 is not on the default branch, 7.0.0 was"],
+    ])("sends %j to a person", (change, reason) => {
+      expect(failed(action(change))).toBe(`\`actions/checkout\`: ${reason}.`);
+    });
+
+    it("passes a trait the previous version lacked too", () => {
+      const unsigned = { ...commit, signed: false, onDefaultBranch: false };
+
+      expect(action({ signed: false, onDefaultBranch: false }, unsigned).ok).toBe(true);
+    });
+
+    it("sends a moved tag to a person even when the previous version is unknown", () => {
+      const result = at(
+        {
+          ecosystem: "github_actions",
+          released: { ...LONG_AGO, action: { ...commit, matchesTag: false } },
+          previousRelease: undefined,
+        },
+        ACTIONS
+      );
+
+      expect(result.ok).toBe(false);
+    });
   });
 
   it("waits until the youngest version of a group is old enough", () => {

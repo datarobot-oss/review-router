@@ -5,18 +5,24 @@ import { addCompatibility } from "../../src/gate/compat";
 import { publicModulePaths } from "../../src/gate/package-diff/go-visibility";
 import { addReleaseFacts } from "../../src/gate/releases";
 import { addFixFacts } from "../../src/gate/fixes";
+import { addActionAdvisories, addActionFacts } from "../../src/gate/action-facts";
 
 jest.mock("../../src/gate/advisories");
 jest.mock("../../src/gate/compat");
 jest.mock("../../src/gate/package-diff/go-visibility");
 jest.mock("../../src/gate/releases");
 jest.mock("../../src/gate/fixes");
+jest.mock("../../src/gate/action-facts");
 
 beforeEach(() => {
   jest.mocked(addAdvisories).mockReset();
   jest.mocked(addAdvisories).mockImplementation(async (deps) => deps);
   jest.mocked(addFixFacts).mockReset();
   jest.mocked(addFixFacts).mockImplementation(async (deps) => deps);
+  jest.mocked(addActionFacts).mockReset();
+  jest.mocked(addActionFacts).mockImplementation(async (_octokit, deps) => deps);
+  jest.mocked(addActionAdvisories).mockReset();
+  jest.mocked(addActionAdvisories).mockImplementation(async (_octokit, deps) => deps);
 });
 
 const user = (login: string, type = "User") => ({ login, type });
@@ -365,6 +371,30 @@ describe("collectFacts", () => {
     expect(withFacts.facts.dependencies[0].released).toEqual({ provenance: true });
     expect(without.facts.dependencies[0].released).toBeUndefined();
     expect(addReleaseFacts).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds the GitHub advisories of the actions, with or without the release facts", async () => {
+    jest
+      .mocked(addActionAdvisories)
+      .mockImplementation(async (_octokit, deps) => deps.map((dep) => ({ ...dep, malicious: [] })));
+    const { octokit } = fakeOctokit({ commits: [metadataCommit(DEPENDABOT_MESSAGE)] });
+
+    const { facts } = await collectFacts(octokit, "o", "r", 7);
+
+    expect(facts.dependencies[0].malicious).toEqual([]);
+  });
+
+  it("looks up action facts with the workflow patches, only with the release facts", async () => {
+    const change = { filename: ".github/workflows/ci.yml", status: "modified", patch: "@@" };
+    const asked = fakeOctokit({ commits: [metadataCommit(DEPENDABOT_MESSAGE)], files: [change] });
+
+    await collectFacts(asked.octokit, "o", "r", 7, { fetchReleases: true });
+    await collectFacts(asked.octokit, "o", "r", 7);
+
+    expect(addActionFacts).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(addActionFacts).mock.calls[0][2]).toEqual([
+      { path: ".github/workflows/ci.yml", status: "modified", patch: "@@" },
+    ]);
   });
 
   it("dates the vulnerability fixes after the release facts, and only with them", async () => {

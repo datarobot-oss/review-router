@@ -329,10 +329,25 @@ describe("describeAdvisories", () => {
     expect(report).toContain("Not checked: `github.com/corp/secret`.");
   });
 
-  it("describes nothing when no bump is of an ecosystem OSV covers", () => {
-    expect(
-      describeAdvisories([dep({ name: "actions/checkout", ecosystem: "github_actions" })])
-    ).toBeUndefined();
+  it("describes the GitHub advisories of an action, with the malicious ones apart", () => {
+    const report = describeAdvisories([
+      dep({
+        name: "tj-actions/changed-files",
+        ecosystem: "github_actions",
+        version: "45.0.7",
+        advisories: ["GHSA-mrrh-fwg8-r2c3", "GHSA-mcph-m25j-8j63"],
+        malicious: ["GHSA-mrrh-fwg8-r2c3"],
+      }),
+    ]);
+
+    expect(report).toContain("[GitHub Advisory Database](https://github.com/advisories)");
+    expect(report).toContain(
+      "- `tj-actions/changed-files` `45.0.7`: malicious, `GHSA-mrrh-fwg8-r2c3`. Known vulnerabilities `GHSA-mcph-m25j-8j63`."
+    );
+  });
+
+  it("describes nothing when no bump is of an ecosystem the check covers", () => {
+    expect(describeAdvisories([dep({ name: "nginx", ecosystem: "docker" })])).toBeUndefined();
     expect(describeAdvisories([dep({ ecosystem: "constructor" })])).toBeUndefined();
     expect(describeAdvisories([])).toBeUndefined();
   });

@@ -134,11 +134,17 @@ dependabot:
       update_types: [patch, minor, major]
 ```
 
-The gate doesn't look up when an action was published. With the default `min_release_age` of 3 and `unknown_release_age` of `human`, this policy sends every action to a person. To pass actions without an age check, set `min_release_age: 0` in the defaults.
+An attack on an action usually moves an existing tag to a new commit and leaves the release as it was, so the gate dates the commit that the pull request pins, not the release. For each of at most 10 actions, it reads the pinned commit of the new and the previous version from the patch and asks GitHub about it:
+
+- A signed commit counts from the later of the time GitHub verified its signature and its release. An unsigned commit counts from its release when the release is immutable. Any other commit has an unknown publish time and follows `unknown_release_age`, because the committer sets the commit dates and the tag of a mutable release can move.
+- A pinned commit that the version's tag doesn't name goes to a person under `provenance_change: human`. So does a new version that lost a trait the previous version had: a signed commit, an immutable release, or a commit in the history of the default branch.
+- An action whose patches pin different commits in different files, or whose commit GitHub can't find, has unknown facts.
+
+The [Known advisories](#known-advisories) check asks the GitHub Advisory Database about actions.
 
 ### Release age and provenance
 
-Most malicious versions on npm and PyPI are found and removed within days. A version published with a stolen maintainer token usually lacks the provenance that the earlier versions had. For each pip, uv, npm or Go dependency, the gate asks [deps.dev](https://deps.dev) when the new version was published and which verified provenance the new and the previous version have.
+Most malicious versions on npm and PyPI are found and removed within days. A version published with a stolen maintainer token usually lacks the provenance that the earlier versions had. For each pip, uv, npm or Go dependency, the gate asks [deps.dev](https://deps.dev) when the new version was published and which verified provenance the new and the previous version have. For actions, see [GitHub Actions](#github-actions).
 
 - A new version younger than `min_release_age` waits. The `Bouncer` result says when the version is old enough. The scheduled run passes the pull request after that time if nothing else holds it, so set a schedule (see [Add the workflows](#add-the-workflows)). The Review Router doesn't route a pull request that only waits for time. A person with write access can approve it sooner.
 - A bump that fixes a known vulnerability doesn't wait when the fix itself is younger than `min_release_age`. The gate counts a fix when OSV lists an advisory for the previous version and not for the new one, and dates it by the version that fixed it in the previous version's release line. A fix out longer than that still waits for the new version to age, since the repository could have taken it earlier. The gate reads at most 10 such advisories per pull request, and a version it can't place in a range, such as a prerelease, counts as no fix. The summary names the advisory.
@@ -165,6 +171,8 @@ For each pip, uv, npm or Go dependency of a Dependabot pull request, the gate as
 - A known vulnerability doesn't change the decision. The details of the `Bouncer` result list the advisory IDs of each new version. To block a pull request on a vulnerability, use the [dependency review action](https://github.com/actions/dependency-review-action).
 
 The gate sends one request per pull request, with the name, ecosystem and new version of at most 100 dependencies. When the release age check is on, a second request asks about the previous version of each of those dependencies, to find the vulnerabilities a bump fixes. A pull request that updates more than 100 dependencies goes to a person. It sends a Go module only when the Go diff counts it as public (see [Package diff](#package-diff)). The names of pip, uv and npm packages reach OSV even when they come from a private index or registry. A failed or slow request counts as no advisory: the decision goes on without it, and the details list the dependencies that weren't checked. After 3 failed requests in a row the gate stops asking for the rest of the run, and it never follows a redirect.
+
+OSV can't place a version of an action in a range, so for at most 10 actions per pull request the gate asks the [GitHub Advisory Database](https://github.com/advisories) instead, through the GitHub API. GitHub has no malicious package advisories for actions, and files a compromised action under CWE-506, embedded malicious code. An advisory with that CWE goes to a person whatever the rules say, like a `MAL-` ID. The fresh fix rule of [Release age and provenance](#release-age-and-provenance) doesn't apply to actions.
 
 ### Package diff
 
@@ -244,7 +252,7 @@ Every run of the Review Router App and the Gate App draws on the API budget of i
 | More than 20 repositories or users, without Enterprise | 5,000, plus 50 per repository or user above 20, up to 12,500 |
 | GitHub Enterprise Cloud                                | 15,000                                                       |
 
-A scheduled run uses about 10 calls plus 10 per open pull request, and doesn't start when less than 20% of the budget remains. The Go diff adds up to 20 `go.sum` reads and up to 50 repository lookups to each pull request whose result is new. The OSV check looks up the repository of each Go dependency, up to 100, and shares the answers with the Go diff. A repository that appears more than once in a run costs one lookup. The gate sweep checks the budget again after every 25 pull requests and stops at the same threshold. It starts one batch further along each hour, so a pull request it skipped comes up within a few runs. Event-driven runs share the budget. The table shows how many open pull requests one hourly schedule handles. The estimates come from the code, not from measurements.
+A scheduled run uses about 10 calls plus 10 per open pull request, and doesn't start when less than 20% of the budget remains. The Go diff adds up to 20 `go.sum` reads and up to 50 repository lookups to each pull request whose result is new. The OSV check looks up the repository of each Go dependency, up to 100, and shares the answers with the Go diff. Each GitHub Actions update adds about 13 calls per action, for at most 10 actions, on every run that evaluates it. A repository that appears more than once in a run costs one lookup. The gate sweep checks the budget again after every 25 pull requests and stops at the same threshold. It starts one batch further along each hour, so a pull request it skipped comes up within a few runs. Event-driven runs share the budget. The table shows how many open pull requests one hourly schedule handles. The estimates come from the code, not from measurements.
 
 | Budget | Scheduled sweep alone | Leaving half of the budget for event-driven runs |
 | ------ | --------------------- | ------------------------------------------------ |

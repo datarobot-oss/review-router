@@ -124,7 +124,10 @@ export async function addFixFacts(
   const fetchFn = options.fetchFn ?? (fetch as unknown as OsvFetchFn);
   const result = dependencies.map((dep) => ({ ...dep }));
   // The OSV check sent these, so they may leave the gate: a Go module among them is public.
-  const asked = result.filter((dep) => dep.advisories !== undefined && dep.previous);
+  // An action's advisories come from GitHub, and OSV can't place an action version in a range.
+  const asked = result.filter(
+    (dep) => dep.advisories !== undefined && dep.previous && osvEcosystem(dep.ecosystem)
+  );
   if (asked.length === 0) return result;
 
   const previousIds = await osv(async () => {

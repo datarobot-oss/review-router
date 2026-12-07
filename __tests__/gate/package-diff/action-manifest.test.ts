@@ -66,6 +66,12 @@ describe("readManifest", () => {
     ]);
   });
 
+  it("lists a nested action that several steps use once", () => {
+    expect(readManifest(composite("actions/setup-go@v6", "actions/setup-go@v6")).uses).toEqual([
+      "actions/setup-go@v6",
+    ]);
+  });
+
   it.each([
     ["no runs section", "name: x"],
     ["a runs section that isn't a map", "runs: node24"],

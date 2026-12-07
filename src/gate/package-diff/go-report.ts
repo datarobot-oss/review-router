@@ -129,7 +129,7 @@ async function describeChange(
  * checks the ones whose `public` is true, and lists the others as possibly private without
  * requesting them. A change with `hashConflict` gets that as its reason, without a download. So
  * does a change whose path or version, new or previous, `assertProxyRequest` rejects. Once the time
- * limit shared with the Python and npm diffs has passed, the module in progress and each later
+ * limit shared with the other diffs has passed, the module in progress and each later
  * public module get the time limit as their reason. Names each module that has nothing to report
  * once, however many of its versions have none, and only when no version of it has a section.
  * Returns markdown for the check details, or undefined when the list is empty. Never throws: a

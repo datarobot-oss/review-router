@@ -284,7 +284,7 @@ async function goChanges(
  * resolves from another registry. Takes the Go modules from the `go.sum` files alone, and
  * downloads only those that `markPublicModules` marks public. Runs the npm part when a dependency
  * has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`. Logs each lockfile
- * and `go.sum` it doesn't use with the reason. Starts the time limit that the three diffs share
+ * and `go.sum` it doesn't use with the reason. Starts the time limit that the four diffs share
  * when the first of them has something to read, and once it has passed, reads no lockfile or
  * `go.sum` and looks up no repository. Describes the GitHub Actions bumps from the refs that
  * `workflowChanges` move them between. Returns the Python, npm, Go and GitHub Actions sections as

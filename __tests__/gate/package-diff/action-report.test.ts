@@ -173,7 +173,7 @@ describe("describeActionDiffs", () => {
   it("says when the new version has no action.yml", async () => {
     const result = await report({ files: {} });
 
-    expect(result).toContain("- No `action.yml` at `2222222`.");
+    expect(result).toContain("- No `action.yml` or `action.yaml` at `2222222`.");
   });
 
   it("says why action.yml can't be read", async () => {
@@ -186,6 +186,75 @@ describe("describeActionDiffs", () => {
     const result = await report({ files: { [`${NEW}:action.yml`]: "name: x" } });
 
     expect(result).toContain("- `action.yml` not checked: `no runs section`");
+  });
+
+  it("names action.yaml when that is the file that can't be parsed", async () => {
+    const result = await report({ files: { [`${NEW}:action.yaml`]: "name: x" } });
+
+    expect(result).toContain("- `action.yaml` not checked: `no runs section`");
+  });
+
+  it("doesn't parse an action.yml over 1 MiB", async () => {
+    const large = node("node24") + "#".repeat(1024 * 1024);
+
+    const result = await report({ files: { [`${NEW}:action.yml`]: large } });
+
+    expect(result).toContain("- `action.yml` not checked: `over the 1 MiB limit`");
+  });
+
+  it("reads at most 3 subdirectories and names the rest", async () => {
+    const dep = checkout({ name: "github/codeql-action" });
+    const changes = ["analyze", "autobuild", "init", "upload-sarif"].map((path) =>
+      swapIn(`github/codeql-action/${path}`)
+    );
+    const { octokit, calls } = fakeOctokit({});
+
+    const result = await describeActionDiffs(octokit, [dep], changes);
+
+    expect(result).toContain("- Not checked, past the limit of 3 directories: `upload-sarif/`.");
+    expect(calls.some((call) => call.includes("upload-sarif"))).toBe(false);
+  });
+
+  it("reads no action.yml for a reusable workflow", async () => {
+    const workflow = "actions/checkout/.github/workflows/reusable.yml";
+    const { octokit, calls } = fakeOctokit({ files: {} });
+
+    await describeActionDiffs(octokit, [checkout()], [swapIn(workflow)]);
+
+    expect(calls.filter((call) => call.startsWith("content"))).toEqual([]);
+  });
+
+  it("lists the reverse comparison alone when the new ref is behind", async () => {
+    const result = await report({ files: {}, status: "behind", reverse: ["init/action.yml"] });
+
+    expect(result).toContain(
+      "- 1 file changed between `1111111` and `2222222`: `init/action.yml`."
+    );
+  });
+
+  it("shows a version with markdown in it as code", async () => {
+    const result = await report({ files: {} }, [checkout({ version: "7__bold__" })]);
+
+    expect(result).toContain("### `actions/checkout` 7.0.0 → `7__bold__`");
+  });
+
+  it("reads an action that shares a file with an action without a version", async () => {
+    const change: WorkflowChange = {
+      path: ".github/workflows/ci.yml",
+      status: "modified",
+      patch: [
+        "@@ -1,2 +1,2 @@",
+        `-      - uses: actions/checkout@${OLD}`,
+        `-      - uses: actions/cache@${OLD}`,
+        `+      - uses: actions/checkout@${NEW}`,
+        `+      - uses: actions/cache@${NEW}`,
+      ].join("\n"),
+    };
+    const deps = [checkout(), checkout({ name: "actions/cache", version: undefined })];
+
+    const result = await report({ files: {} }, deps, [change]);
+
+    expect(result).toContain("### `actions/checkout` 7.0.0 → 7.0.1");
   });
 
   it("says why the changed files can't be listed", async () => {
@@ -242,7 +311,7 @@ describe("describeActionDiffs", () => {
       [swapIn("actions/checkout", "v7.0.0", "v7.0.1")]
     );
 
-    expect(result).toContain("- No `action.yml` at `v7.0.1`.");
+    expect(result).toContain("- No `action.yml` or `action.yaml` at `v7.0.1`.");
   });
 
   it("lists the actions without one ref pair as not checked", async () => {

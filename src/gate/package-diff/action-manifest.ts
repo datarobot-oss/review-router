@@ -65,7 +65,11 @@ export function readManifest(source: string): ActionManifest {
     using: text(runs.using),
     entryPoints,
     image: text(runs.image),
-    uses: steps.map((step) => (isMap(step) ? text(step.uses) : undefined)).filter(isDefined),
+    uses: [
+      ...new Set(
+        steps.map((step) => (isMap(step) ? text(step.uses) : undefined)).filter(isDefined)
+      ),
+    ],
     tokenInputs: Object.entries(inputs)
       .filter(([, input]) => isMap(input) && WORKFLOW_TOKEN.test(text(input.default) ?? ""))
       .map(([name]) => name),

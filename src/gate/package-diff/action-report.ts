@@ -26,7 +26,10 @@ const IN_ORDER = new Set(["ahead", "identical"]);
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MANIFEST_NAMES = ["action.yml", "action.yaml"];
 const FULL_SHA = /^[0-9a-f]{40}$/;
-const PLAIN_VERSION = /^v?\d[\w.+-]*$/;
+// A version without `_`, which markdown can read as emphasis.
+const PLAIN_VERSION = /^v?\d[0-9A-Za-z.+-]{0,63}$/;
+// A reusable workflow, which a job calls by the path of its file and which has no action.yml.
+const WORKFLOW_FILE = /\.ya?ml$/;
 const NOTHING_TO_REPORT =
   "No change to the runtime, entry points, image, nested actions or token inputs.";
 
@@ -67,18 +70,36 @@ async function readText(
   }
 }
 
-/** The `action.yml` or `action.yaml` of `directory` at `ref`, or undefined when it has neither. */
+/** A failure to read or parse the manifest at `path`. */
+class ManifestError extends Error {
+  constructor(
+    readonly path: string,
+    cause: unknown
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+}
+
+/**
+ * The `action.yml` or `action.yaml` of `directory` at `ref` with its path, or undefined when it
+ * has neither. Throws a ManifestError that names the file.
+ */
 async function readActionManifest(
   octokit: Octokit,
   at: Repository,
   directory: string,
   ref: string
-): Promise<ActionManifest | undefined> {
+): Promise<{ path: string; manifest: ActionManifest } | undefined> {
   for (const name of MANIFEST_NAMES) {
-    const source = await readText(octokit, at, `${directory}${name}`, ref);
-    if (source === undefined) continue;
-    if (Buffer.byteLength(source) > MAX_MANIFEST_BYTES) throw new Error("over the 1 MiB limit");
-    return readManifest(source);
+    const path = `${directory}${name}`;
+    try {
+      const source = await readText(octokit, at, path, ref);
+      if (source === undefined) continue;
+      if (Buffer.byteLength(source) > MAX_MANIFEST_BYTES) throw new Error("over the 1 MiB limit");
+      return { path, manifest: readManifest(source) };
+    } catch (error) {
+      throw new ManifestError(path, error);
+    }
   }
   return undefined;
 }
@@ -122,7 +143,7 @@ function manifestLines(diff: ManifestDiff, isNew: boolean): string[] {
   return lines.length > 0 ? lines : [NOTHING_TO_REPORT];
 }
 
-/** The lines for the `action.yml` of one directory, each prefixed with its path when it has one. */
+/** The lines for the `action.yml` of one directory, each prefixed with its path in a subdirectory. */
 async function describeManifest(
   octokit: Octokit,
   at: Repository,
@@ -130,17 +151,23 @@ async function describeManifest(
   refs: { before: string; after: string },
   checkTime: () => void
 ): Promise<string[]> {
-  const prefix = directory === "" ? "" : `${code(`${directory}action.yml`)}: `;
   try {
     checkTime();
     const [before, after] = await Promise.all([
       readActionManifest(octokit, at, directory, refs.before),
       readActionManifest(octokit, at, directory, refs.after),
     ]);
-    if (!after) return [`- ${prefix}No \`action.yml\` at ${refText(refs.after)}.`];
-    return manifestLines(diffManifests(before, after), !before).map((line) => `- ${prefix}${line}`);
+    if (!after) {
+      const names = MANIFEST_NAMES.map((name) => code(`${directory}${name}`)).join(" or ");
+      return [`- No ${names} at ${refText(refs.after)}.`];
+    }
+    const prefix = directory === "" ? "" : `${code(after.path)}: `;
+    return manifestLines(diffManifests(before?.manifest, after.manifest), !before).map(
+      (line) => `- ${prefix}${line}`
+    );
   } catch (error) {
-    return [notCheckedLine(code(`${directory}action.yml`), error)];
+    const path = error instanceof ManifestError ? error.path : `${directory}${MANIFEST_NAMES[0]}`;
+    return [notCheckedLine(code(path), error)];
   }
 }
 
@@ -193,13 +220,13 @@ async function filesLine(
   }
 }
 
-/** The directories of the `action.yml` files that `names` use, as `""` or `path/`. */
+/** The directories of the `action.yml` files that `names` use, as `""` or `path/`, sorted. */
 function directoriesOf(names: string[]): string[] {
-  const directories = names.map((name) => {
-    const path = name.split("/").slice(2).join("/");
-    return path === "" ? "" : `${path}/`;
-  });
-  return [...new Set(directories)].sort().slice(0, MAX_MANIFESTS);
+  const directories = names
+    .map((name) => name.split("/").slice(2).join("/"))
+    .filter((path) => !WORKFLOW_FILE.test(path))
+    .map((path) => (path === "" ? "" : `${path}/`));
+  return [...new Set(directories)].sort();
 }
 
 /**
@@ -216,10 +243,11 @@ export async function describeActionDiffs(
   changes: WorkflowChange[],
   options: { now?: () => number } = {}
 ): Promise<string | undefined> {
-  const actions = dependencies.filter((dep) => dep.ecosystem === ACTIONS_ECOSYSTEM && dep.version);
+  const updated = dependencies.filter((dep) => dep.ecosystem === ACTIONS_ECOSYSTEM);
+  const actions = updated.filter((dep) => dep.version);
   if (actions.length === 0) return undefined;
   const checkTime = startClock(options.now ?? Date.now);
-  const names = actions.map((dep) => dep.name);
+  const names = updated.map((dep) => dep.name);
 
   const sections: string[] = [];
   const withoutRefs: string[] = [];
@@ -234,8 +262,16 @@ export async function describeActionDiffs(
       PLAIN_VERSION.test(version)
     );
     const body = [await filesLine(octokit, at, refs, checkTime)];
-    for (const directory of directoriesOf(refs.names)) {
+    const directories = directoriesOf(refs.names);
+    for (const directory of directories.slice(0, MAX_MANIFESTS)) {
       body.push(...(await describeManifest(octokit, at, directory, refs, checkTime)));
+    }
+    const skipped = directories.slice(MAX_MANIFESTS);
+    if (skipped.length > 0) {
+      body.push(
+        `- Not checked, past the limit of ${MAX_MANIFESTS} directories: ` +
+          `${listed(skipped, MAX_NAMES)}.`
+      );
     }
     sections.push([title, "", ...body].join("\n"));
   }

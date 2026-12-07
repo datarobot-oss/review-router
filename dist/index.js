@@ -83090,6 +83090,77 @@ function getSlackChannel(config, teamSlug) {
 
 /***/ }),
 
+/***/ 5364:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.ACTIONS_ECOSYSTEM = void 0;
+exports.swapsOnlyRefs = swapsOnlyRefs;
+/** The Dependabot ecosystem of GitHub Actions, by the name in its branch. */
+exports.ACTIONS_ECOSYSTEM = "github_actions";
+// The ref and the comment take plain characters only, so a line of a `run:` script that looks like
+// a `uses:` line can't gain shell syntax through a swap.
+const USES_LINE = /^([ \t]*(?:-[ \t]+)?uses:[ \t]+)(["']?)([A-Za-z0-9._/-]+)@([A-Za-z0-9._/-]+)\2(?:[ \t]+#[\w .,:=/()+@-]*)?$/;
+function readUses(line) {
+    const match = USES_LINE.exec(line.trimEnd());
+    return match ? { prefix: match[1], name: match[3] } : undefined;
+}
+function isUpdated(name, actions) {
+    const lower = name.toLowerCase();
+    return actions.some((action) => {
+        const updated = action.toLowerCase();
+        return lower === updated || lower.startsWith(`${updated}/`);
+    });
+}
+/**
+ * True when every change in a file's patch replaces a `uses:` line of one of `actions` in place,
+ * with the same indentation and action, so only the ref and its comment differ. False for
+ * a patch with no change.
+ */
+function swapsOnlyRefs(patch, actions) {
+    let removed = [];
+    let added = [];
+    let swaps = 0;
+    const closeBlock = () => {
+        if (removed.length !== added.length)
+            return false;
+        for (let i = 0; i < removed.length; i++) {
+            const before = readUses(removed[i]);
+            const after = readUses(added[i]);
+            if (!before ||
+                !after ||
+                before.prefix !== after.prefix ||
+                before.name !== after.name ||
+                !isUpdated(after.name, actions)) {
+                return false;
+            }
+        }
+        swaps += removed.length;
+        removed = [];
+        added = [];
+        return true;
+    };
+    for (const line of patch.split("\n")) {
+        if (line.startsWith("\\"))
+            continue;
+        if (line.startsWith("-")) {
+            removed.push(line.slice(1));
+        }
+        else if (line.startsWith("+")) {
+            added.push(line.slice(1));
+        }
+        else if (!closeBlock()) {
+            return false;
+        }
+    }
+    return closeBlock() && swaps > 0;
+}
+
+
+/***/ }),
+
 /***/ 8148:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -83618,14 +83689,15 @@ async function addCompatibility(dependencies, options = {}) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.DEPENDABOT_LOGIN = void 0;
+exports.WORKFLOW_DIRECTORY = exports.DEPENDABOT_LOGIN = void 0;
 exports.decideGate = decideGate;
+const actions_1 = __nccwpck_require__(5364);
 const dependabot_1 = __nccwpck_require__(5673);
 const policy_1 = __nccwpck_require__(4982);
 exports.DEPENDABOT_LOGIN = "dependabot[bot]";
 const GITHUB_WEB_COMMITTER = "web-flow";
 const DEPENDABOT_BRANCH_PREFIX = "dependabot/";
-const WORKFLOW_DIRECTORY = ".github/";
+exports.WORKFLOW_DIRECTORY = ".github/";
 function commitUsers(facts) {
     const users = new Set();
     for (const commit of facts.commits) {
@@ -83704,9 +83776,12 @@ function evaluateDependabot(facts, policy, now) {
     if (facts.changedFileCount > policy.maxChangedFiles) {
         return { ok: false, why: `It changes more than ${policy.maxChangedFiles} files.` };
     }
-    const workflow = facts.files.find((file) => file.startsWith(WORKFLOW_DIRECTORY));
-    if (workflow)
-        return { ok: false, why: `It changes \`${workflow}\`.` };
+    const actions = updatedActions(facts);
+    const workflow = facts.files.find((file) => file.startsWith(exports.WORKFLOW_DIRECTORY) && !movesOnlyRefs(facts, file, actions));
+    if (workflow) {
+        const beyond = actions.length > 0 ? " beyond the refs of the updated actions" : "";
+        return { ok: false, why: `It changes \`${workflow}\`${beyond}.` };
+    }
     const outside = facts.files.find((file) => !(0, policy_1.matchesAny)(file, policy.allowedPaths));
     if (outside)
         return { ok: false, why: `\`${outside}\` is outside the allowed paths.` };
@@ -83714,6 +83789,24 @@ function evaluateDependabot(facts, policy, now) {
     if (!dependencies.ok)
         return dependencies;
     return { ok: true, summary: dependencies.summary };
+}
+/** The names of the updated actions when every dependency of the update is a GitHub Action. */
+function updatedActions(facts) {
+    const { dependencies } = facts;
+    if (dependencies.length === 0)
+        return [];
+    if (dependencies.some((dep) => dep.ecosystem !== actions_1.ACTIONS_ECOSYSTEM))
+        return [];
+    return dependencies.map((dep) => dep.name);
+}
+/** True when a modified file only moves the refs of `actions`, by its patch. */
+function movesOnlyRefs(facts, file, actions) {
+    if (actions.length === 0)
+        return false;
+    const change = facts.workflowChanges?.find((candidate) => candidate.path === file);
+    return (change?.status === "modified" &&
+        change.patch !== undefined &&
+        (0, actions_1.swapsOnlyRefs)(change.patch, actions));
 }
 /**
  * Decides the "Bouncer" state of one pull request from plain facts.
@@ -83835,8 +83928,9 @@ const PRERELEASE = [
 const MAX_REASONS = 5;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-// The ecosystems whose publish time and provenance the gate looks up.
-const RELEASE_ECOSYSTEMS = new Set(["pip", "uv", "npm_and_yarn", "go_modules"]);
+// The ecosystems whose publish time and provenance the policy checks. A publish time the gate
+// can't look up follows `unknown_release_age`.
+const RELEASE_ECOSYSTEMS = new Set(["pip", "uv", "npm_and_yarn", "go_modules", "github_actions"]);
 function trimPunctuation(version) {
     return version.replace(/[.,]$/, "");
 }
@@ -84361,6 +84455,9 @@ async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
         throw new Error("GitHub returned fewer commits or files than the pull request has.");
     }
     const files = rawFiles.flatMap((file) => file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]);
+    const workflowChanges = rawFiles
+        .filter((file) => file.filename.startsWith(decide_1.WORKFLOW_DIRECTORY))
+        .map((file) => ({ path: file.filename, status: file.status, patch: file.patch }));
     const commits = rawCommits.map((commit) => ({
         authorLogin: commit.author?.login ?? null,
         committerLogin: commit.committer?.login ?? null,
@@ -84404,6 +84501,7 @@ async function collectFacts(octokit, owner, repo, prNumber, options = {}) {
             headSha: pr.head.sha,
             files,
             changedFileCount: rawFiles.length,
+            workflowChanges,
             pushers,
             commits,
             dependencies,

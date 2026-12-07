@@ -83129,6 +83129,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.repositoryOf = repositoryOf;
+exports.onlyRefs = onlyRefs;
 exports.addActionFacts = addActionFacts;
 exports.addActionAdvisories = addActionAdvisories;
 const core = __importStar(__nccwpck_require__(7484));
@@ -83242,8 +83244,8 @@ async function describeVersion(octokit, at, defaultBranch, version, ref) {
     };
 }
 /**
- * The one ref the patches move `dep` from and to, of the swaps of `actions`, or undefined when
- * they disagree.
+ * The one ref the patches move `dep` from and to, of the swaps of `actions`, with the names in
+ * the swaps, or undefined when the refs disagree. A name can be in a subdirectory of `dep`.
  */
 function onlyRefs(changes, actions, dep) {
     const swaps = changes
@@ -83253,7 +83255,8 @@ function onlyRefs(changes, actions, dep) {
     const afters = new Set(swaps.map((swap) => swap.after));
     if (befores.size !== 1 || afters.size !== 1)
         return undefined;
-    return { before: [...befores][0], after: [...afters][0] };
+    const names = [...new Set(swaps.map((swap) => swap.name))];
+    return { before: [...befores][0], after: [...afters][0], names };
 }
 /**
  * Returns copies of `dependencies` with release facts for the first MAX_ACTIONS GitHub Actions:
@@ -85007,6 +85010,376 @@ async function addFixFacts(dependencies, options = {}) {
 
 /***/ }),
 
+/***/ 4808:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.isPinned = isPinned;
+exports.readManifest = readManifest;
+exports.diffManifests = diffManifests;
+const yaml = __importStar(__nccwpck_require__(4484));
+const COMMIT_PIN = /@[0-9a-f]{40}$/;
+const DIGEST_PIN = /@sha256:[0-9a-f]{64}$/;
+const DOCKER_IMAGE = "docker://";
+const WORKFLOW_TOKEN = /\bgithub\.token\b/;
+// Code that runs before or after the main step of the job, with the same secrets.
+const ENTRY_POINTS = ["pre", "post", "pre-entrypoint", "post-entrypoint"];
+function isMap(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function text(value) {
+    return typeof value === "string" ? value : undefined;
+}
+/**
+ * True when `use` names one fixed version: a commit SHA, a Docker image digest or a path in the
+ * same repository, which ships with the commit of the action.
+ */
+function isPinned(use) {
+    if (use.startsWith("./"))
+        return true;
+    if (use.startsWith(DOCKER_IMAGE))
+        return DIGEST_PIN.test(use);
+    return COMMIT_PIN.test(use);
+}
+/** Reads an `action.yml`. Throws when it isn't YAML or has no `runs` map. */
+function readManifest(source) {
+    const doc = yaml.load(source, { schema: yaml.FAILSAFE_SCHEMA });
+    const runs = isMap(doc) ? doc.runs : undefined;
+    if (!isMap(runs))
+        throw new Error("no runs section");
+    const entryPoints = {};
+    for (const name of ENTRY_POINTS) {
+        const path = text(runs[name]);
+        if (path !== undefined)
+            entryPoints[name] = path;
+    }
+    const steps = Array.isArray(runs.steps) ? runs.steps : [];
+    const inputs = isMap(doc) && isMap(doc.inputs) ? doc.inputs : {};
+    return {
+        using: text(runs.using),
+        entryPoints,
+        image: text(runs.image),
+        uses: [
+            ...new Set(steps.map((step) => (isMap(step) ? text(step.uses) : undefined)).filter(isDefined)),
+        ],
+        tokenInputs: Object.entries(inputs)
+            .filter(([, input]) => isMap(input) && WORKFLOW_TOKEN.test(text(input.default) ?? ""))
+            .map(([name]) => name),
+    };
+}
+function isDefined(value) {
+    return value !== undefined;
+}
+/** Compares two versions of an `action.yml`. Without `before`, every fact of `after` is new. */
+function diffManifests(before, after) {
+    const diff = {
+        newEntryPoints: Object.entries(after.entryPoints)
+            .filter(([name]) => before?.entryPoints[name] === undefined)
+            .map(([name, path]) => ({ name, path })),
+        newUses: after.uses.filter((use) => !before?.uses.includes(use)),
+        unpinnedUses: after.uses.filter((use) => !isPinned(use)),
+        newTokenInputs: after.tokenInputs.filter((name) => !before?.tokenInputs.includes(name)),
+    };
+    if (before?.using !== after.using) {
+        diff.using = {
+            ...(before?.using === undefined ? {} : { before: before.using }),
+            ...(after.using === undefined ? {} : { after: after.using }),
+        };
+    }
+    if (after.image !== undefined) {
+        // A Dockerfile in the repository ships with the commit of the action.
+        const pinned = !after.image.startsWith(DOCKER_IMAGE) || isPinned(after.image);
+        if (before?.image !== after.image || !pinned) {
+            diff.image = {
+                ...(before?.image === undefined || before.image === after.image
+                    ? {}
+                    : { before: before.image }),
+                after: after.image,
+                pinned,
+            };
+        }
+    }
+    return diff;
+}
+
+
+/***/ }),
+
+/***/ 1151:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.describeActionDiffs = describeActionDiffs;
+const action_facts_1 = __nccwpck_require__(739);
+const actions_1 = __nccwpck_require__(5364);
+const decide_1 = __nccwpck_require__(5243);
+const action_manifest_1 = __nccwpck_require__(4808);
+const format_1 = __nccwpck_require__(8730);
+const MAX_ACTIONS = 10;
+// One action.yml per subdirectory that the workflows use. Each costs two or four reads.
+const MAX_MANIFESTS = 3;
+const MAX_NAMES = 10;
+// GitHub lists at most this many files of a comparison.
+const MAX_COMPARE_FILES = 300;
+// Comparison statuses where the new ref has every commit of the old one.
+const IN_ORDER = new Set(["ahead", "identical"]);
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MANIFEST_NAMES = ["action.yml", "action.yaml"];
+const FULL_SHA = /^[0-9a-f]{40}$/;
+// A version without `_`, which markdown can read as emphasis.
+const PLAIN_VERSION = /^v?\d[0-9A-Za-z.+-]{0,63}$/;
+// A reusable workflow, which a job calls by the path of its file and which has no action.yml.
+const WORKFLOW_FILE = /\.ya?ml$/;
+const NOTHING_TO_REPORT = "No change to the runtime, entry points, image, nested actions or token inputs.";
+const request = () => ({ request: { signal: AbortSignal.timeout(format_1.API_TIMEOUT_MS) } });
+/** A ref as the report names it: a commit SHA by its first 7 characters. */
+function refText(ref) {
+    return (0, format_1.code)(FULL_SHA.test(ref) ? ref.slice(0, 7) : ref);
+}
+/** The line for `subject` that couldn't be checked, with the reason when there is one. */
+function notCheckedLine(subject, error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return reason.trim() === ""
+        ? `- ${subject} not checked.`
+        : `- ${subject} not checked: ${(0, format_1.code)(reason)}`;
+}
+/** A file at a ref, or undefined when GitHub has none. Throws any other failure. */
+async function readText(octokit, at, path, ref) {
+    try {
+        const { data } = await octokit.rest.repos.getContent({
+            ...at,
+            path,
+            ref,
+            mediaType: { format: "raw" },
+            ...request(),
+        });
+        return typeof data === "string" ? data : undefined;
+    }
+    catch (error) {
+        if (error.status === 404)
+            return undefined;
+        throw error;
+    }
+}
+/** A failure to read or parse the manifest at `path`. */
+class ManifestError extends Error {
+    path;
+    constructor(path, cause) {
+        super(cause instanceof Error ? cause.message : String(cause));
+        this.path = path;
+    }
+}
+/**
+ * The `action.yml` or `action.yaml` of `directory` at `ref` with its path, or undefined when it
+ * has neither. Throws a ManifestError that names the file.
+ */
+async function readActionManifest(octokit, at, directory, ref) {
+    for (const name of MANIFEST_NAMES) {
+        const path = `${directory}${name}`;
+        try {
+            const source = await readText(octokit, at, path, ref);
+            if (source === undefined)
+                continue;
+            if (Buffer.byteLength(source) > MAX_MANIFEST_BYTES)
+                throw new Error("over the 1 MiB limit");
+            return { path, manifest: (0, action_manifest_1.readManifest)(source) };
+        }
+        catch (error) {
+            throw new ManifestError(path, error);
+        }
+    }
+    return undefined;
+}
+function manifestLines(diff, isNew) {
+    const lines = [];
+    const { using, image } = diff;
+    if (using) {
+        lines.push(using.before === undefined
+            ? `Runtime: ${(0, format_1.code)(using.after ?? "none")}.`
+            : `Runtime changed: ${(0, format_1.code)(using.before)} → ${(0, format_1.code)(using.after ?? "none")}.`);
+    }
+    for (const entry of diff.newEntryPoints) {
+        const label = isNew ? "Entry point" : "New";
+        lines.push(`${label} ${(0, format_1.code)(entry.name)} entry point: ${(0, format_1.code)(entry.path)}.`);
+    }
+    if (image) {
+        const pin = image.pinned ? "." : ", not pinned to a digest.";
+        lines.push(image.before === undefined
+            ? `Docker image ${(0, format_1.code)(image.after)}${pin}`
+            : `Docker image changed: ${(0, format_1.code)(image.before)} → ${(0, format_1.code)(image.after)}${pin}`);
+    }
+    if (diff.newUses.length > 0) {
+        lines.push(`${isNew ? "Nested" : "New nested"} actions: ${(0, format_1.listed)(diff.newUses, MAX_NAMES)}.`);
+    }
+    if (diff.unpinnedUses.length > 0) {
+        lines.push(`Nested actions not pinned to a commit SHA: ${(0, format_1.listed)(diff.unpinnedUses, MAX_NAMES)}.`);
+    }
+    if (diff.newTokenInputs.length > 0) {
+        const label = isNew ? "Inputs" : "New inputs";
+        lines.push(`${label} that default to the workflow token: ${(0, format_1.listed)(diff.newTokenInputs, MAX_NAMES)}.`);
+    }
+    return lines.length > 0 ? lines : [NOTHING_TO_REPORT];
+}
+/** The lines for the `action.yml` of one directory, each prefixed with its path in a subdirectory. */
+async function describeManifest(octokit, at, directory, refs, checkTime) {
+    try {
+        checkTime();
+        const [before, after] = await Promise.all([
+            readActionManifest(octokit, at, directory, refs.before),
+            readActionManifest(octokit, at, directory, refs.after),
+        ]);
+        if (!after) {
+            const names = MANIFEST_NAMES.map((name) => (0, format_1.code)(`${directory}${name}`)).join(" or ");
+            return [`- No ${names} at ${refText(refs.after)}.`];
+        }
+        const prefix = directory === "" ? "" : `${(0, format_1.code)(after.path)}: `;
+        return manifestLines((0, action_manifest_1.diffManifests)(before?.manifest, after.manifest), !before).map((line) => `- ${prefix}${line}`);
+    }
+    catch (error) {
+        const path = error instanceof ManifestError ? error.path : `${directory}${MANIFEST_NAMES[0]}`;
+        return [notCheckedLine((0, format_1.code)(path), error)];
+    }
+}
+/** The files that a comparison from `base` to `head` changes, and its status. */
+async function compareFiles(octokit, at, base, head) {
+    const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
+        ...at,
+        basehead: `${base}...${head}`,
+        per_page: 1,
+        ...request(),
+    });
+    return { status: data.status, files: (data.files ?? []).map((file) => file.filename) };
+}
+async function filesLine(octokit, at, refs, checkTime) {
+    const between = `between ${refText(refs.before)} and ${refText(refs.after)}`;
+    try {
+        checkTime();
+        const forward = await compareFiles(octokit, at, refs.before, refs.after);
+        // A comparison starts at the merge base, so it misses what changed on the old ref's side.
+        let reverse = [];
+        if (!IN_ORDER.has(forward.status)) {
+            checkTime();
+            reverse = (await compareFiles(octokit, at, refs.after, refs.before)).files;
+        }
+        const cut = Math.max(forward.files.length, reverse.length) >= MAX_COMPARE_FILES;
+        const files = [...new Set([...forward.files, ...reverse])].sort();
+        if (files.length === 0)
+            return `- No file changed ${between}.`;
+        const shipped = files.filter((file) => !file.startsWith(decide_1.WORKFLOW_DIRECTORY));
+        const workflows = files.length - shipped.length;
+        const counted = cut
+            ? `${(0, format_1.count)(files.length)} or more files`
+            : (0, format_1.plural)(files.length, "file", "files");
+        const under = workflows > 0 ? `, ${(0, format_1.count)(workflows)} of them under ${(0, format_1.code)(decide_1.WORKFLOW_DIRECTORY)}` : "";
+        const list = shipped.length > 0 ? `: ${(0, format_1.listed)(shipped, MAX_NAMES)}` : "";
+        return `- ${counted} changed ${between}${under}${list}.`;
+    }
+    catch (error) {
+        return notCheckedLine("Changed files", error);
+    }
+}
+/** The directories of the `action.yml` files that `names` use, as `""` or `path/`, sorted. */
+function directoriesOf(names) {
+    const directories = names
+        .map((name) => name.split("/").slice(2).join("/"))
+        .filter((path) => !WORKFLOW_FILE.test(path))
+        .map((path) => (path === "" ? "" : `${path}/`));
+    return [...new Set(directories)].sort();
+}
+/**
+ * Describes what changed in each GitHub Action that a Dependabot pull request bumps: the files
+ * changed between the two refs that the workflow changes pin, and what changed in the
+ * `action.yml` of each subdirectory the workflows use, at most MAX_MANIFESTS of them. Checks at
+ * most MAX_ACTIONS actions. Stops before the next action, or the next read, once the time limit
+ * shared with the other diffs has passed. Returns markdown for the check details, or undefined
+ * when no dependency is an action. Never throws: what can't be checked gets its reason instead.
+ */
+async function describeActionDiffs(octokit, dependencies, changes, options = {}) {
+    const updated = dependencies.filter((dep) => dep.ecosystem === actions_1.ACTIONS_ECOSYSTEM);
+    const actions = updated.filter((dep) => dep.version);
+    if (actions.length === 0)
+        return undefined;
+    const checkTime = (0, format_1.startClock)(options.now ?? Date.now);
+    const names = updated.map((dep) => dep.name);
+    const sections = [];
+    const withoutRefs = [];
+    for (const dep of actions.slice(0, MAX_ACTIONS)) {
+        const refs = (0, action_facts_1.onlyRefs)(changes, names, dep);
+        const at = (0, action_facts_1.repositoryOf)(dep.name);
+        if (!refs || !at) {
+            withoutRefs.push(dep.name);
+            continue;
+        }
+        const title = (0, format_1.heading)(dep.name, dep.previous, dep.version, (version) => PLAIN_VERSION.test(version));
+        const body = [await filesLine(octokit, at, refs, checkTime)];
+        const directories = directoriesOf(refs.names);
+        for (const directory of directories.slice(0, MAX_MANIFESTS)) {
+            body.push(...(await describeManifest(octokit, at, directory, refs, checkTime)));
+        }
+        const skipped = directories.slice(MAX_MANIFESTS);
+        if (skipped.length > 0) {
+            body.push(`- Not checked, past the limit of ${MAX_MANIFESTS} directories: ` +
+                `${(0, format_1.listed)(skipped, MAX_NAMES)}.`);
+        }
+        sections.push([title, "", ...body].join("\n"));
+    }
+    const parts = [...sections];
+    if (withoutRefs.length > 0) {
+        parts.push("Not checked, the workflows don't move the action from one ref to one other: " +
+            `${(0, format_1.listed)(withoutRefs, MAX_NAMES)}.`);
+    }
+    const rest = actions.length - MAX_ACTIONS;
+    if (rest > 0)
+        parts.push((0, format_1.moreNotChecked)(rest, "action", "actions"));
+    return [
+        "## GitHub Actions diff",
+        "",
+        "Report only: the diff does not change the decision. The gate reads `action.yml` at both refs and the files changed between them, and runs no action code.",
+        "",
+        parts.join("\n\n"),
+    ].join("\n");
+}
+
+
+/***/ }),
+
 /***/ 2017:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
@@ -85936,7 +86309,7 @@ async function describeChange(change, fetchFn, checkTime) {
  * checks the ones whose `public` is true, and lists the others as possibly private without
  * requesting them. A change with `hashConflict` gets that as its reason, without a download. So
  * does a change whose path or version, new or previous, `assertProxyRequest` rejects. Once the time
- * limit shared with the Python and npm diffs has passed, the module in progress and each later
+ * limit shared with the other diffs has passed, the module in progress and each later
  * public module get the time limit as their reason. Names each module that has nothing to report
  * once, however many of its versions have none, and only when no version of it has a section.
  * Returns markdown for the check details, or undefined when the list is empty. Never throws: a
@@ -86917,6 +87290,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.describeDependencyDiffs = describeDependencyDiffs;
 const core = __importStar(__nccwpck_require__(7484));
+const action_report_1 = __nccwpck_require__(1151);
 const format_1 = __nccwpck_require__(8730);
 const go_report_1 = __nccwpck_require__(1668);
 const go_visibility_1 = __nccwpck_require__(353);
@@ -87126,10 +87500,11 @@ async function goChanges(octokit, owner, repo, pull, now) {
  * resolves from another registry. Takes the Go modules from the `go.sum` files alone, and
  * downloads only those that `markPublicModules` marks public. Runs the npm part when a dependency
  * has the ecosystem `npm_and_yarn`, and the Go part when one has `go_modules`. Logs each lockfile
- * and `go.sum` it doesn't use with the reason. Starts the time limit that the three diffs share
+ * and `go.sum` it doesn't use with the reason. Starts the time limit that the four diffs share
  * when the first of them has something to read, and once it has passed, reads no lockfile or
- * `go.sum` and looks up no repository. Returns the Python, npm and Go sections as markdown joined
- * by a blank line, or undefined when none has one. Never throws.
+ * `go.sum` and looks up no repository. Describes the GitHub Actions bumps from the refs that
+ * `workflowChanges` move them between. Returns the Python, npm, Go and GitHub Actions sections as
+ * markdown joined by a blank line, or undefined when none has one. Never throws.
  */
 async function describeDependencyDiffs(octokit, owner, repo, pull, dependencies, options) {
     const now = options?.now ?? Date.now;
@@ -87140,7 +87515,8 @@ async function describeDependencyDiffs(octokit, owner, repo, pull, dependencies,
     const go = dependencies.some((dep) => dep.ecosystem === GO_ECOSYSTEM)
         ? await (0, go_report_1.describeGoDiffs)(await goChanges(octokit, owner, repo, pull, now), options)
         : undefined;
-    const sections = [python, npm, go].filter((section) => section !== undefined);
+    const actions = await (0, action_report_1.describeActionDiffs)(octokit, dependencies, pull.workflowChanges ?? [], options);
+    const sections = [python, npm, go, actions].filter((section) => section !== undefined);
     return sections.length > 0 ? sections.join("\n\n") : undefined;
 }
 
@@ -89439,7 +89815,12 @@ async function gatePull(octokit, ref, enrollment, defaultBranch, number, queueSh
             ? async () => {
                 const sections = [
                     (0, advisories_1.describeAdvisories)(dependencies),
-                    await (0, package_diff_1.describeDependencyDiffs)(octokit, owner, repo, { baseSha: found.baseSha, headSha: found.facts.headSha, files: found.facts.files }, dependencies),
+                    await (0, package_diff_1.describeDependencyDiffs)(octokit, owner, repo, {
+                        baseSha: found.baseSha,
+                        headSha: found.facts.headSha,
+                        files: found.facts.files,
+                        workflowChanges: found.facts.workflowChanges,
+                    }, dependencies),
                 ].filter((section) => section !== undefined);
                 return sections.length > 0 ? sections.join("\n\n") : undefined;
             }

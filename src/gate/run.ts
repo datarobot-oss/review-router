@@ -176,7 +176,12 @@ async function gatePull(
                 octokit,
                 owner,
                 repo,
-                { baseSha: found.baseSha, headSha: found.facts.headSha, files: found.facts.files },
+                {
+                  baseSha: found.baseSha,
+                  headSha: found.facts.headSha,
+                  files: found.facts.files,
+                  workflowChanges: found.facts.workflowChanges,
+                },
                 dependencies
               ),
             ].filter((section) => section !== undefined);

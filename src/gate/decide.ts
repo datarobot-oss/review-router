@@ -1,10 +1,11 @@
+import { ACTIONS_ECOSYSTEM, swapsOnlyRefs, WorkflowChange } from "./actions";
 import { DependencyFacts, evaluateDependencies } from "./dependabot";
 import { DependabotPolicy, GatePolicy, matchesAny } from "./policy";
 
 export const DEPENDABOT_LOGIN = "dependabot[bot]";
 const GITHUB_WEB_COMMITTER = "web-flow";
 const DEPENDABOT_BRANCH_PREFIX = "dependabot/";
-const WORKFLOW_DIRECTORY = ".github/";
+export const WORKFLOW_DIRECTORY = ".github/";
 
 export interface CommitFacts {
   authorLogin: string | null;
@@ -32,6 +33,8 @@ export interface GateFacts {
   files: string[];
   /** Number of changed files as GitHub counts them, so a rename counts once. */
   changedFileCount: number;
+  /** The changed files under `.github/`, with their patches. */
+  workflowChanges?: WorkflowChange[];
   /** Everyone who pushed to the head branch, from the repository's push history. */
   pushers: string[];
   commits: CommitFacts[];
@@ -158,14 +161,39 @@ function evaluateDependabot(
   if (facts.changedFileCount > policy.maxChangedFiles) {
     return { ok: false, why: `It changes more than ${policy.maxChangedFiles} files.` };
   }
-  const workflow = facts.files.find((file) => file.startsWith(WORKFLOW_DIRECTORY));
-  if (workflow) return { ok: false, why: `It changes \`${workflow}\`.` };
+  const actions = updatedActions(facts);
+  const workflow = facts.files.find(
+    (file) => file.startsWith(WORKFLOW_DIRECTORY) && !movesOnlyRefs(facts, file, actions)
+  );
+  if (workflow) {
+    const beyond = actions.length > 0 ? " beyond the refs of the updated actions" : "";
+    return { ok: false, why: `It changes \`${workflow}\`${beyond}.` };
+  }
   const outside = facts.files.find((file) => !matchesAny(file, policy.allowedPaths));
   if (outside) return { ok: false, why: `\`${outside}\` is outside the allowed paths.` };
 
   const dependencies = evaluateDependencies(facts.dependencies, policy, now);
   if (!dependencies.ok) return dependencies;
   return { ok: true, summary: dependencies.summary };
+}
+
+/** The names of the updated actions when every dependency of the update is a GitHub Action. */
+function updatedActions(facts: GateFacts): string[] {
+  const { dependencies } = facts;
+  if (dependencies.length === 0) return [];
+  if (dependencies.some((dep) => dep.ecosystem !== ACTIONS_ECOSYSTEM)) return [];
+  return dependencies.map((dep) => dep.name);
+}
+
+/** True when a modified file only moves the refs of `actions`, by its patch. */
+function movesOnlyRefs(facts: GateFacts, file: string, actions: string[]): boolean {
+  if (actions.length === 0) return false;
+  const change = facts.workflowChanges?.find((candidate) => candidate.path === file);
+  return (
+    change?.status === "modified" &&
+    change.patch !== undefined &&
+    swapsOnlyRefs(change.patch, actions)
+  );
 }
 
 /**

@@ -175,6 +175,23 @@ describe("collectFacts", () => {
     expect(facts.files).toEqual(["new.txt", ".github/workflows/old.yml"]);
   });
 
+  it("keeps the status and patch of each changed file under .github/", async () => {
+    const { octokit } = fakeOctokit({
+      files: [
+        { filename: ".github/workflows/ci.yml", status: "modified", patch: "@@ -1 +1 @@" },
+        { filename: ".github/dependabot.yml", status: "added" },
+        { filename: "requirements.txt", status: "modified", patch: "@@ -2 +2 @@" },
+      ],
+    });
+
+    const { facts } = await collectFacts(octokit, "o", "r", 7);
+
+    expect(facts.workflowChanges).toEqual([
+      { path: ".github/workflows/ci.yml", status: "modified", patch: "@@ -1 +1 @@" },
+      { path: ".github/dependabot.yml", status: "added", patch: undefined },
+    ]);
+  });
+
   it("marks a pull request from another repository as a fork", async () => {
     const other = fakeOctokit({
       pr: {

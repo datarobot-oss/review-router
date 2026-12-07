@@ -165,8 +165,8 @@ Set `external_contributors.message` to show a message for those PRs in the welco
 ### Welcome comment
 
 When a PR opens, review-router posts one welcome comment that holds the sections
-that apply to the PR: the Jira ticket links, the reason the gate sends a
-Dependabot PR to a person, and the external contributor message. A PR with nothing to show gets no comment. The comment ends with a link
+that apply to the PR: the Jira ticket links, the reason the gate asks for a review
+of a Dependabot PR or waits for its new versions to age, and the external contributor message. A PR with nothing to show gets no comment. The comment ends with a link
 to how review-router works. It never lists changed files, because that list
 changes on every push. The code ownership comment is separate.
 

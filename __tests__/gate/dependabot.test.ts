@@ -432,7 +432,7 @@ describe("evaluateDependencies with release facts", () => {
 
     expect(result).toEqual({
       ok: false,
-      why: "`pypdf`: 6.0.1 was published 5 hours ago, under the 3-day minimum.",
+      why: "`pypdf`: 6.0.1 was published at 2026-12-05 07:00 UTC, under the 3-day minimum.",
       waitUntil: NOW - 5 * HOUR + 72 * HOUR,
     });
   });
@@ -441,18 +441,15 @@ describe("evaluateDependencies with release facts", () => {
     expect(at({ released: young(72) }).ok).toBe(true);
   });
 
-  it("says less than an hour for a version published moments ago or stamped after now", () => {
-    expect(failed(at({ released: young(0.5) }))).toBe(
-      "`pypdf`: 6.0.1 was published less than an hour ago, under the 3-day minimum."
-    );
+  it("names the publish time of a version stamped after now as it is", () => {
     expect(failed(at({ released: young(-0.5) }))).toBe(
-      "`pypdf`: 6.0.1 was published less than an hour ago, under the 3-day minimum."
+      "`pypdf`: 6.0.1 was published at 2026-12-05 12:30 UTC, under the 3-day minimum."
     );
   });
 
-  it("counts the age in days from 2 days on", () => {
+  it("names the minimum that the policy sets", () => {
     expect(failed(at({ released: young(50) }, "  defaults:\n    min_release_age: 7"))).toBe(
-      "`pypdf`: 6.0.1 was published 2 days ago, under the 7-day minimum."
+      "`pypdf`: 6.0.1 was published at 2026-12-03 10:00 UTC, under the 7-day minimum."
     );
   });
 

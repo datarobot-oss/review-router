@@ -979,7 +979,7 @@ describe("runGate", () => {
     });
   });
 
-  it("explains an invalid policy file on a blocking result", async () => {
+  it("explains an invalid policy file first on a blocking result", async () => {
     jest.mocked(loadEnrollment).mockResolvedValue({ policy: {}, policyError: "bad yaml" });
     await runGate(fakeOctokit() as unknown as Octokit, pullEvent(), REF);
     expect(postGateCheck).toHaveBeenCalledWith(
@@ -987,7 +987,11 @@ describe("runGate", () => {
       "o",
       "r",
       "h1",
-      expect.objectContaining({ summary: expect.stringContaining("bad yaml") }),
+      expect.objectContaining({
+        summary: expect.stringMatching(
+          /^The policy file is invalid, so no family applies: bad yaml\n\n\S/
+        ),
+      }),
       "https://run",
       undefined,
       undefined

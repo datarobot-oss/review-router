@@ -684,7 +684,8 @@ export interface DependabotPushContext {
  * person pushes to its branch or the scheduled sweep finds it blocked. At open, a pull request
  * that the gate passes is left unrouted. A pull request that only waits for its new versions to age
  * is never routed. A push writes the gate's current reason into the welcome comment of a routed
- * pull request, and says the hold ended once the gate passes it or only waits for age.
+ * pull request or one that waits for age, and rewrites a reason the comment holds once the gate
+ * passes it. The sweep writes a reason only as it routes.
  */
 export async function handleDependabotPush(
   octokit: Octokit,
@@ -695,12 +696,19 @@ export async function handleDependabotPush(
   const alreadyRouted = ctx.labels.some((name) =>
     isReadyLabel(name, ctx.inputs.readyLabel, ctx.teamsConfig.ready_label_aliases)
   );
-  if (gatePasses(ctx.gateDecision) || gateCoolsDown(ctx.gateDecision)) {
-    // A reviewer may still read the reason that routed it, so say that the hold ended.
-    if (alreadyRouted && !ctx.unroutedOnly) {
+  if (gatePasses(ctx.gateDecision)) {
+    // A reader may still see why the update waited, so say that the wait ended.
+    if (!ctx.unroutedOnly) {
       await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision, {
         onlyIfPresent: true,
       });
+    }
+    return;
+  }
+  if (gateCoolsDown(ctx.gateDecision)) {
+    // The sweep leaves the comment as it is: the age in the reason changes every hour.
+    if (!ctx.unroutedOnly) {
+      await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
     }
     return;
   }
@@ -736,10 +744,11 @@ export async function handleOpened(octokit: Octokit, ctx: OpenedContext): Promis
       core.info(`Dependabot PR #${ctx.prNumber} passes the gate, so it is not routed for review`);
       return;
     }
-    if (gateCoolsDown(ctx.gateDecision)) {
+    if (ctx.gateDecision && gateCoolsDown(ctx.gateDecision)) {
       core.info(
         `Dependabot PR #${ctx.prNumber} waits for its new versions to age, so it is not routed yet`
       );
+      await postGateReason(octokit, ctx.owner, ctx.repo, ctx.prNumber, ctx.gateDecision);
       return;
     }
     await addDependabotReadyLabel(octokit, ctx);

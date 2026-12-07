@@ -261,17 +261,19 @@ export async function postExternalComment(
 }
 
 /**
- * The welcome comment section that says why the gate sends a Dependabot update to a person, or,
- * once the gate passes it or only waits for its versions to age, that it no longer does.
+ * The welcome comment section that says why the gate asks for a review of a Dependabot update,
+ * that the update waits for its new versions to age, or that the gate passed it.
  */
 export function buildGateReason(decision: GateDecision): string {
-  const held = decision.conclusion !== "success" && decision.reason !== "cooling-down";
+  let heading = "**This Dependabot update needs your review**";
+  if (decision.conclusion === "success") heading = "**The gate passed this Dependabot update**";
+  else if (decision.reason === "cooling-down") {
+    heading = "**This Dependabot update waits for its new versions to age**";
+  }
   return [
-    held
-      ? "**Why this update needs a person**"
-      : "**The gate no longer needs a person for this update**",
+    heading,
     decision.summary,
-    "The details of the `Bouncer` check list the advisories and the package diff.",
+    "For the known advisories and the package diff, see the details of the `Bouncer` check.",
   ].join("\n\n");
 }
 

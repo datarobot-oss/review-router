@@ -6010,6 +6010,19 @@ class NoSuchAnnotation extends S3ServiceException {
         Object.setPrototypeOf(this, NoSuchAnnotation.prototype);
     }
 }
+class NoSuchPart extends S3ServiceException {
+    static shapeId = "com.amazonaws.s3#NoSuchPart";
+    name = "NoSuchPart";
+    $fault = "client";
+    constructor(opts) {
+        super({
+            name: "NoSuchPart",
+            $fault: "client",
+            ...opts,
+        });
+        Object.setPrototypeOf(this, NoSuchPart.prototype);
+    }
+}
 class NotFound extends S3ServiceException {
     static shapeId = "com.amazonaws.s3#NotFound";
     name = "NotFound";
@@ -6395,6 +6408,8 @@ const _DR = "DataRedundancy";
 const _DRe = "DefaultRetention";
 const _DRel = "DeleteResult";
 const _DRes = "DestinationResult";
+const _DSC = "DefaultStorageClass";
+const _DSCC = "DefaultStorageClassConfiguration";
 const _Da = "Date";
 const _De = "Delete";
 const _Del = "Deleted";
@@ -6462,6 +6477,9 @@ const _GBAe = "GetBucketAcl";
 const _GBC = "GetBucketCors";
 const _GBCO = "GetBucketCorsOutput";
 const _GBCR = "GetBucketCorsRequest";
+const _GBDSC = "GetBucketDefaultStorageClass";
+const _GBDSCO = "GetBucketDefaultStorageClassOutput";
+const _GBDSCR = "GetBucketDefaultStorageClassRequest";
 const _GBE = "GetBucketEncryption";
 const _GBEO = "GetBucketEncryptionOutput";
 const _GBER = "GetBucketEncryptionRequest";
@@ -6548,9 +6566,12 @@ const _GOTOe = "GetObjectTorrentOutput";
 const _GOTR = "GetObjectTaggingRequest";
 const _GOTRe = "GetObjectTorrentRequest";
 const _GOTe = "GetObjectTorrent";
+const _GP = "GetPart";
 const _GPAB = "GetPublicAccessBlock";
 const _GPABO = "GetPublicAccessBlockOutput";
 const _GPABR = "GetPublicAccessBlockRequest";
+const _GPO = "GetPartOutput";
+const _GPR = "GetPartRequest";
 const _GR = "GrantRead";
 const _GRACP = "GrantReadACP";
 const _GW = "GrantWrite";
@@ -6716,6 +6737,7 @@ const _MTCR = "MetadataTableConfigurationResult";
 const _MTEC = "MetadataTableEncryptionConfiguration";
 const _MU = "MultipartUpload";
 const _MUL = "MultipartUploadList";
+const _MUS = "MultipartUploadStatus";
 const _MUa = "MaxUploads";
 const _Ma = "Marker";
 const _Me = "Metrics";
@@ -6736,6 +6758,7 @@ const _NPNM = "NextPartNumberMarker";
 const _NSA = "NoSuchAnnotation";
 const _NSB = "NoSuchBucket";
 const _NSK = "NoSuchKey";
+const _NSP = "NoSuchPart";
 const _NSU = "NoSuchUpload";
 const _NUIM = "NextUploadIdMarker";
 const _NVE = "NoncurrentVersionExpiration";
@@ -6797,6 +6820,8 @@ const _PBARu = "PutBucketAclRequest";
 const _PBAu = "PutBucketAcl";
 const _PBC = "PutBucketCors";
 const _PBCR = "PutBucketCorsRequest";
+const _PBDSC = "PutBucketDefaultStorageClass";
+const _PBDSCR = "PutBucketDefaultStorageClassRequest";
 const _PBE = "PutBucketEncryption";
 const _PBER = "PutBucketEncryptionRequest";
 const _PBIC = "PutBucketInventoryConfiguration";
@@ -7208,6 +7233,7 @@ const _xamm = "x-amz-missing-meta";
 const _xamos = "x-amz-mp-object-size";
 const _xamp = "x-amz-max-parts";
 const _xampc = "x-amz-mp-parts-count";
+const _xamus = "x-amz-multipart-upload-status";
 const _xaoa = "x-amz-object-attributes";
 const _xaoad = "x-amz-object-annotation-directive";
 const _xaoim = "x-amz-object-if-match";
@@ -7348,6 +7374,12 @@ var NoSuchKey$ = [-3, n0, _NSK,
     []
 ];
 n0_registry.registerError(NoSuchKey$, NoSuchKey);
+var NoSuchPart$ = [-3, n0, _NSP,
+    { [_e]: _c, [_hE]: 404 },
+    [],
+    []
+];
+n0_registry.registerError(NoSuchPart$, NoSuchPart);
 var NoSuchUpload$ = [-3, n0, _NSU,
     { [_e]: _c, [_hE]: 404 },
     [],
@@ -7625,6 +7657,11 @@ var DefaultRetention$ = [3, n0, _DRe,
     [_Mo, _D, _Y, _DEH],
     [0, 1, 1, () => EventHoldDuration$]
 ];
+var DefaultStorageClassConfiguration$ = [3, n0, _DSCC,
+    { [_xN]: _DSCC },
+    [_DSC],
+    [0], 1
+];
 var Delete$ = [3, n0, _De,
     0,
     [_Ob, _Q],
@@ -7871,6 +7908,16 @@ var GetBucketCorsOutput$ = [3, n0, _GBCO,
     [[() => CORSRules, { [_xF]: 1, [_xN]: _CORSRu }]]
 ];
 var GetBucketCorsRequest$ = [3, n0, _GBCR,
+    0,
+    [_B, _EBO],
+    [[0, 1], [0, { [_hH]: _xaebo }]], 1
+];
+var GetBucketDefaultStorageClassOutput$ = [3, n0, _GBDSCO,
+    0,
+    [_DSCC],
+    [[() => DefaultStorageClassConfiguration$, 16]]
+];
+var GetBucketDefaultStorageClassRequest$ = [3, n0, _GBDSCR,
     0,
     [_B, _EBO],
     [[0, 1], [0, { [_hH]: _xaebo }]], 1
@@ -8154,6 +8201,16 @@ var GetObjectTorrentRequest$ = [3, n0, _GOTRe,
     0,
     [_B, _K, _RP, _EBO],
     [[0, 1], [0, 1], [0, { [_hH]: _xarp }], [0, { [_hH]: _xaebo }]], 2
+];
+var GetPartOutput$ = [3, n0, _GPO,
+    0,
+    [_Bo, _AR, _CLo, _ET, _MUS, _CCRC, _CCRCC, _CCRCNVME, _CSHA, _CSHAh, _CSHAhe, _CMD, _CXXHASH, _CXXHASHh, _CXXHASHhe, _VI, _CR, _SSE, _SSEKMSKI, _BKE, _SC, _RC],
+    [[() => StreamingBlob, 16], [0, { [_hH]: _ar }], [1, { [_hH]: _CL__ }], [0, { [_hH]: _ET }], [0, { [_hH]: _xamus }], [0, { [_hH]: _xacc }], [0, { [_hH]: _xacc_ }], [0, { [_hH]: _xacc__ }], [0, { [_hH]: _xacs }], [0, { [_hH]: _xacs_ }], [0, { [_hH]: _xacs__ }], [0, { [_hH]: _xacm }], [0, { [_hH]: _xacx }], [0, { [_hH]: _xacx_ }], [0, { [_hH]: _xacx__ }], [0, { [_hH]: _xavi }], [0, { [_hH]: _CR_ }], [0, { [_hH]: _xasse }], [() => SSEKMSKeyId, { [_hH]: _xasseakki }], [2, { [_hH]: _xassebke }], [0, { [_hH]: _xasc }], [0, { [_hH]: _xarc }]]
+];
+var GetPartRequest$ = [3, n0, _GPR,
+    0,
+    [_B, _K, _UI, _PN, _Ra, _RP, _EBO, _CMh],
+    [[0, 1], [0, 1], [0, { [_hQ]: _uI }], [1, { [_hQ]: _pN }], [0, { [_hH]: _Ra }], [0, { [_hH]: _xarp }], [0, { [_hH]: _xaebo }], [0, { [_hH]: _xacm_ }]], 4
 ];
 var GetPublicAccessBlockOutput$ = [3, n0, _GPABO,
     0,
@@ -8649,6 +8706,11 @@ var PutBucketCorsRequest$ = [3, n0, _PBCR,
     0,
     [_B, _CORSC, _CMDo, _CA, _EBO],
     [[0, 1], [() => CORSConfiguration$, { [_hP]: 1, [_xN]: _CORSC }], [0, { [_hH]: _CM }], [0, { [_hH]: _xasca }], [0, { [_hH]: _xaebo }]], 2
+];
+var PutBucketDefaultStorageClassRequest$ = [3, n0, _PBDSCR,
+    0,
+    [_B, _DSCC, _CMDo, _CA, _EBO],
+    [[0, 1], [() => DefaultStorageClassConfiguration$, { [_hP]: 1, [_xN]: _DSCC }], [0, { [_hH]: _CM }], [0, { [_hH]: _xasca }], [0, { [_hH]: _xaebo }]], 2
 ];
 var PutBucketEncryptionRequest$ = [3, n0, _PBER,
     0,
@@ -9379,6 +9441,9 @@ var GetBucketAnalyticsConfiguration$ = [9, n0, _GBACe,
 var GetBucketCors$ = [9, n0, _GBC,
     { [_h]: ["GET", "/?cors", 200] }, () => GetBucketCorsRequest$, () => GetBucketCorsOutput$
 ];
+var GetBucketDefaultStorageClass$ = [9, n0, _GBDSC,
+    { [_h]: ["GET", "/?default-storage-class", 200] }, () => GetBucketDefaultStorageClassRequest$, () => GetBucketDefaultStorageClassOutput$
+];
 var GetBucketEncryption$ = [9, n0, _GBE,
     { [_h]: ["GET", "/?encryption", 200] }, () => GetBucketEncryptionRequest$, () => GetBucketEncryptionOutput$
 ];
@@ -9460,6 +9525,9 @@ var GetObjectTagging$ = [9, n0, _GOT,
 var GetObjectTorrent$ = [9, n0, _GOTe,
     { [_h]: ["GET", "/{Key+}?torrent", 200] }, () => GetObjectTorrentRequest$, () => GetObjectTorrentOutput$
 ];
+var GetPart$ = [9, n0, _GP,
+    { [_hC]: "-", [_h]: ["GET", "/{Key+}?part", 200] }, () => GetPartRequest$, () => GetPartOutput$
+];
 var GetPublicAccessBlock$ = [9, n0, _GPAB,
     { [_h]: ["GET", "/?publicAccessBlock", 200] }, () => GetPublicAccessBlockRequest$, () => GetPublicAccessBlockOutput$
 ];
@@ -9519,6 +9587,9 @@ var PutBucketAnalyticsConfiguration$ = [9, n0, _PBACu,
 ];
 var PutBucketCors$ = [9, n0, _PBC,
     { [_hC]: "-", [_h]: ["PUT", "/?cors", 200] }, () => PutBucketCorsRequest$, () => __Unit
+];
+var PutBucketDefaultStorageClass$ = [9, n0, _PBDSC,
+    { [_hC]: "-", [_h]: ["PUT", "/?default-storage-class", 200] }, () => PutBucketDefaultStorageClassRequest$, () => __Unit
 ];
 var PutBucketEncryption$ = [9, n0, _PBE,
     { [_hC]: "-", [_h]: ["PUT", "/?encryption", 200] }, () => PutBucketEncryptionRequest$, () => __Unit
@@ -9620,7 +9691,7 @@ var WriteGetObjectResponse$ = [9, n0, _WGOR,
 class CreateSessionCommand extends command(_ep4, _mw0, "CreateSession", CreateSession$) {
 }
 
-var version = "3.1175.0";
+var version = "3.1181.0";
 var packageInfo = {
 	version: version};
 
@@ -9895,6 +9966,9 @@ class GetBucketAnalyticsConfigurationCommand extends command(_ep3, _mw0, "GetBuc
 class GetBucketCorsCommand extends command(_ep3, _mw0, "GetBucketCors", GetBucketCors$) {
 }
 
+class GetBucketDefaultStorageClassCommand extends command(_ep3, _mw0, "GetBucketDefaultStorageClass", GetBucketDefaultStorageClass$) {
+}
+
 class GetBucketEncryptionCommand extends command(_ep3, _mw0, "GetBucketEncryption", GetBucketEncryption$) {
 }
 
@@ -9976,6 +10050,9 @@ class GetObjectTaggingCommand extends command(_ep5, _mw0, "GetObjectTagging", Ge
 class GetObjectTorrentCommand extends command(_ep5, _mw4, "GetObjectTorrent", GetObjectTorrent$) {
 }
 
+class GetPartCommand extends command(_ep0, _mw6, "GetPart", GetPart$) {
+}
+
 class GetPublicAccessBlockCommand extends command(_ep3, _mw0, "GetPublicAccessBlock", GetPublicAccessBlock$) {
 }
 
@@ -10034,6 +10111,9 @@ class PutBucketAnalyticsConfigurationCommand extends command(_ep3, _mw4, "PutBuc
 }
 
 class PutBucketCorsCommand extends command(_ep3, _mw3, "PutBucketCors", PutBucketCors$) {
+}
+
+class PutBucketDefaultStorageClassCommand extends command(_ep3, _mw3, "PutBucketDefaultStorageClass", PutBucketDefaultStorageClass$) {
 }
 
 class PutBucketEncryptionCommand extends command(_ep3, _mw3, "PutBucketEncryption", PutBucketEncryption$) {
@@ -10274,6 +10354,7 @@ const commands = {
     GetBucketAclCommand,
     GetBucketAnalyticsConfigurationCommand,
     GetBucketCorsCommand,
+    GetBucketDefaultStorageClassCommand,
     GetBucketEncryptionCommand,
     GetBucketIntelligentTieringConfigurationCommand,
     GetBucketInventoryConfigurationCommand,
@@ -10301,6 +10382,7 @@ const commands = {
     GetObjectRetentionCommand,
     GetObjectTaggingCommand,
     GetObjectTorrentCommand,
+    GetPartCommand,
     GetPublicAccessBlockCommand,
     HeadBucketCommand,
     HeadObjectCommand,
@@ -10321,6 +10403,7 @@ const commands = {
     PutBucketAclCommand,
     PutBucketAnalyticsConfigurationCommand,
     PutBucketCorsCommand,
+    PutBucketDefaultStorageClassCommand,
     PutBucketEncryptionCommand,
     PutBucketIntelligentTieringConfigurationCommand,
     PutBucketInventoryConfigurationCommand,
@@ -10565,6 +10648,10 @@ const AnalyticsS3ExportFileFormat = {
 const StorageClassAnalysisSchemaVersion = {
     V_1: "V_1",
 };
+const BucketDefaultStorageClass = {
+    INTELLIGENT_TIERING: "INTELLIGENT_TIERING",
+    STANDARD: "STANDARD",
+};
 const EncryptionType = {
     NONE: "NONE",
     SSE_C: "SSE-C",
@@ -10646,6 +10733,10 @@ const Event = {
     s3_LifecycleExpiration_Delete: "s3:LifecycleExpiration:Delete",
     s3_LifecycleExpiration_DeleteMarkerCreated: "s3:LifecycleExpiration:DeleteMarkerCreated",
     s3_LifecycleTransition: "s3:LifecycleTransition",
+    s3_MultipartUpload_: "s3:MultipartUpload:*",
+    s3_MultipartUpload_Aborted: "s3:MultipartUpload:Aborted",
+    s3_MultipartUpload_PartCopied: "s3:MultipartUpload:PartCopied",
+    s3_MultipartUpload_PartUploaded: "s3:MultipartUpload:PartUploaded",
     s3_ObjectAcl_Put: "s3:ObjectAcl:Put",
     s3_ObjectAnnotation_: "s3:ObjectAnnotation:*",
     s3_ObjectAnnotation_Delete: "s3:ObjectAnnotation:Delete",
@@ -10749,6 +10840,10 @@ const ObjectLockRetentionMode = {
     COMPLIANCE: "COMPLIANCE",
     GOVERNANCE: "GOVERNANCE",
 };
+const MultipartUploadStatus = {
+    COMPLETED: "COMPLETED",
+    IN_PROGRESS: "IN_PROGRESS",
+};
 const ArchiveStatus = {
     ARCHIVE_ACCESS: "ARCHIVE_ACCESS",
     DEEP_ARCHIVE_ACCESS: "DEEP_ARCHIVE_ACCESS",
@@ -10850,6 +10945,7 @@ exports.BucketAlreadyExists$ = BucketAlreadyExists$;
 exports.BucketAlreadyOwnedByYou = BucketAlreadyOwnedByYou;
 exports.BucketAlreadyOwnedByYou$ = BucketAlreadyOwnedByYou$;
 exports.BucketCannedACL = BucketCannedACL;
+exports.BucketDefaultStorageClass = BucketDefaultStorageClass;
 exports.BucketInfo$ = BucketInfo$;
 exports.BucketLifecycleConfiguration$ = BucketLifecycleConfiguration$;
 exports.BucketLocationConstraint = BucketLocationConstraint;
@@ -10903,6 +10999,7 @@ exports.CreateSessionOutput$ = CreateSessionOutput$;
 exports.CreateSessionRequest$ = CreateSessionRequest$;
 exports.DataRedundancy = DataRedundancy;
 exports.DefaultRetention$ = DefaultRetention$;
+exports.DefaultStorageClassConfiguration$ = DefaultStorageClassConfiguration$;
 exports.Delete$ = Delete$;
 exports.DeleteBucket$ = DeleteBucket$;
 exports.DeleteBucketAnalyticsConfiguration$ = DeleteBucketAnalyticsConfiguration$;
@@ -11014,6 +11111,10 @@ exports.GetBucketCors$ = GetBucketCors$;
 exports.GetBucketCorsCommand = GetBucketCorsCommand;
 exports.GetBucketCorsOutput$ = GetBucketCorsOutput$;
 exports.GetBucketCorsRequest$ = GetBucketCorsRequest$;
+exports.GetBucketDefaultStorageClass$ = GetBucketDefaultStorageClass$;
+exports.GetBucketDefaultStorageClassCommand = GetBucketDefaultStorageClassCommand;
+exports.GetBucketDefaultStorageClassOutput$ = GetBucketDefaultStorageClassOutput$;
+exports.GetBucketDefaultStorageClassRequest$ = GetBucketDefaultStorageClassRequest$;
 exports.GetBucketEncryption$ = GetBucketEncryption$;
 exports.GetBucketEncryptionCommand = GetBucketEncryptionCommand;
 exports.GetBucketEncryptionOutput$ = GetBucketEncryptionOutput$;
@@ -11124,6 +11225,10 @@ exports.GetObjectTorrent$ = GetObjectTorrent$;
 exports.GetObjectTorrentCommand = GetObjectTorrentCommand;
 exports.GetObjectTorrentOutput$ = GetObjectTorrentOutput$;
 exports.GetObjectTorrentRequest$ = GetObjectTorrentRequest$;
+exports.GetPart$ = GetPart$;
+exports.GetPartCommand = GetPartCommand;
+exports.GetPartOutput$ = GetPartOutput$;
+exports.GetPartRequest$ = GetPartRequest$;
 exports.GetPublicAccessBlock$ = GetPublicAccessBlock$;
 exports.GetPublicAccessBlockCommand = GetPublicAccessBlockCommand;
 exports.GetPublicAccessBlockOutput$ = GetPublicAccessBlockOutput$;
@@ -11250,12 +11355,15 @@ exports.MetricsConfiguration$ = MetricsConfiguration$;
 exports.MetricsFilter$ = MetricsFilter$;
 exports.MetricsStatus = MetricsStatus;
 exports.MultipartUpload$ = MultipartUpload$;
+exports.MultipartUploadStatus = MultipartUploadStatus;
 exports.NoSuchAnnotation = NoSuchAnnotation;
 exports.NoSuchAnnotation$ = NoSuchAnnotation$;
 exports.NoSuchBucket = NoSuchBucket;
 exports.NoSuchBucket$ = NoSuchBucket$;
 exports.NoSuchKey = NoSuchKey;
 exports.NoSuchKey$ = NoSuchKey$;
+exports.NoSuchPart = NoSuchPart;
+exports.NoSuchPart$ = NoSuchPart$;
 exports.NoSuchUpload = NoSuchUpload;
 exports.NoSuchUpload$ = NoSuchUpload$;
 exports.NoncurrentVersionExpiration$ = NoncurrentVersionExpiration$;
@@ -11319,6 +11427,9 @@ exports.PutBucketAnalyticsConfigurationRequest$ = PutBucketAnalyticsConfiguratio
 exports.PutBucketCors$ = PutBucketCors$;
 exports.PutBucketCorsCommand = PutBucketCorsCommand;
 exports.PutBucketCorsRequest$ = PutBucketCorsRequest$;
+exports.PutBucketDefaultStorageClass$ = PutBucketDefaultStorageClass$;
+exports.PutBucketDefaultStorageClassCommand = PutBucketDefaultStorageClassCommand;
+exports.PutBucketDefaultStorageClassRequest$ = PutBucketDefaultStorageClassRequest$;
 exports.PutBucketEncryption$ = PutBucketEncryption$;
 exports.PutBucketEncryptionCommand = PutBucketEncryptionCommand;
 exports.PutBucketEncryptionRequest$ = PutBucketEncryptionRequest$;
@@ -14696,7 +14807,10 @@ Set AWS_CONTAINER_CREDENTIALS_FULL_URI or AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
     }
     const url = new URL(host);
     checkUrl(url, options.logger);
-    const requestHandler = NodeHttpHandler.create({ connectionTimeout: options.timeout ?? 1000 });
+    const requestHandler = NodeHttpHandler.create({
+        connectionTimeout: options.timeout ?? 1000,
+        throwOnRequestTimeout: true,
+    });
     const requestTimeout = options.timeout ?? 1000;
     const provider = retryWrapper(async () => {
         const request = createGetRequest(url);
@@ -16951,7 +17065,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.998.3";
+var version = "3.998.4";
 var packageInfo = {
 	version: version};
 
@@ -17435,6 +17549,7 @@ const OAuth2ErrorCode = {
     CONFLICT: "CONFLICT",
     INSUFFICIENT_PERMISSIONS: "INSUFFICIENT_PERMISSIONS",
     INVALID_REQUEST: "INVALID_REQUEST",
+    OAUTH_INVALID_CLIENT: "invalid_client",
     OAUTH_INVALID_GRANT: "invalid_grant",
     OAUTH_INVALID_REQUEST: "invalid_request",
     OAUTH_INVALID_SCOPE: "invalid_scope",
@@ -17561,7 +17676,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.998.3";
+var version = "3.998.4";
 var packageInfo = {
 	version: version};
 
@@ -18255,7 +18370,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.998.3";
+var version = "3.998.4";
 var packageInfo = {
 	version: version};
 
@@ -18916,7 +19031,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.998.3";
+var version = "3.998.4";
 var packageInfo = {
 	version: version};
 
@@ -18939,6 +19054,19 @@ class ExpiredTokenException extends STSServiceException {
             ...opts,
         });
         Object.setPrototypeOf(this, ExpiredTokenException.prototype);
+    }
+}
+class InvalidContextAssertionException extends STSServiceException {
+    static shapeId = "com.amazonaws.sts#InvalidContextAssertionException";
+    name = "InvalidContextAssertionException";
+    $fault = "client";
+    constructor(opts) {
+        super({
+            name: "InvalidContextAssertionException",
+            $fault: "client",
+            ...opts,
+        });
+        Object.setPrototypeOf(this, InvalidContextAssertionException.prototype);
     }
 }
 class MalformedPolicyDocumentException extends STSServiceException {
@@ -19038,12 +19166,17 @@ const _DS = "DurationSeconds";
 const _E = "Expiration";
 const _EI = "ExternalId";
 const _ETE = "ExpiredTokenException";
+const _FPA = "FederatedProviderArn";
+const _I = "Issuer";
+const _ICAE = "InvalidContextAssertionException";
 const _IDPCEE = "IDPCommunicationErrorException";
 const _IDPRCE = "IDPRejectedClaimException";
 const _IITE = "InvalidIdentityTokenException";
+const _IP = "IdentityProvider";
 const _K = "Key";
 const _MPDE = "MalformedPolicyDocumentException";
 const _MSTS = "MinimumSessionTokenSize";
+const _OI = "OriginIdentity";
 const _P = "Policy";
 const _PA = "PolicyArns";
 const _PAr = "ProviderArn";
@@ -19058,6 +19191,7 @@ const _Pr = "Provider";
 const _RA = "RoleArn";
 const _RDE = "RegionDisabledException";
 const _RSN = "RoleSessionName";
+const _S = "Subject";
 const _SAK = "SecretAccessKey";
 const _SFWIT = "SubjectFromWebIdentityToken";
 const _SI = "SourceIdentity";
@@ -19065,8 +19199,11 @@ const _SN = "SerialNumber";
 const _ST = "SessionToken";
 const _STS = "SessionTokenSize";
 const _STU = "SessionTokenUtilization";
+const _STu = "SubjectType";
 const _T = "Tags";
 const _TC = "TokenCode";
+const _TCr = "TransactionContext";
+const _TIPC = "TrustedIdentityPropagationContext";
 const _TTK = "TransitiveTagKeys";
 const _Ta = "Tag";
 const _V = "Value";
@@ -19079,8 +19216,13 @@ const _cTT = "clientTokenType";
 const _e = "error";
 const _hE = "httpError";
 const _m = "message";
+const _oIIT = "originIdentityIssuerType";
+const _oIST = "originIdentitySubjectType";
+const _oISTT = "originIdentitySubjectTypeType";
 const _pDLT = "policyDescriptorListType";
 const _s = "smithy.ts.sdk.synthetic.com.amazonaws.sts";
+const _tCIPMT = "transactionContextIdentityProviderMapType";
+const _tCVT = "transactionContextValueType";
 const _tLT = "tagListType";
 const n0 = "com.amazonaws.sts";
 const _s_registry = new TypeRegistry(_s);
@@ -19105,6 +19247,12 @@ var IDPRejectedClaimException$ = [-3, n0, _IDPRCE,
     [0]
 ];
 n0_registry.registerError(IDPRejectedClaimException$, IDPRejectedClaimException);
+var InvalidContextAssertionException$ = [-3, n0, _ICAE,
+    { [_aQE]: [`InvalidContextAssertion`, 400], [_e]: _c, [_hE]: 400 },
+    [_m],
+    [0]
+];
+n0_registry.registerError(InvalidContextAssertionException$, InvalidContextAssertionException);
 var InvalidIdentityTokenException$ = [-3, n0, _IITE,
     { [_aQE]: [`InvalidIdentityToken`, 400], [_e]: _c, [_hE]: 400 },
     [_m],
@@ -19135,6 +19283,10 @@ const errorTypeRegistries = [
 ];
 var accessKeySecretType = [0, n0, _aKST, 8, 0];
 var clientTokenType = [0, n0, _cTT, 8, 0];
+var originIdentityIssuerType = [0, n0, _oIIT, 8, 0];
+var originIdentitySubjectType = [0, n0, _oIST, 8, 0];
+var originIdentitySubjectTypeType = [0, n0, _oISTT, 8, 0];
+var transactionContextValueType = [0, n0, _tCVT, 8, 0];
 var AssumedRoleUser$ = [3, n0, _ARU,
     0,
     [_ARI, _A],
@@ -19157,13 +19309,18 @@ var AssumeRoleWithWebIdentityRequest$ = [3, n0, _ARWWIR,
 ];
 var AssumeRoleWithWebIdentityResponse$ = [3, n0, _ARWWIRs,
     0,
-    [_C, _SFWIT, _ARU, _PPS, _Pr, _Au, _SI, _STU, _STS],
-    [[() => Credentials$, 0], 0, () => AssumedRoleUser$, 1, 0, 0, 0, 1, 1]
+    [_C, _SFWIT, _ARU, _PPS, _Pr, _Au, _SI, _STU, _STS, _TIPC],
+    [[() => Credentials$, 0], 0, () => AssumedRoleUser$, 1, 0, 0, 0, 1, 1, [() => TrustedIdentityPropagationContext$, 0]]
 ];
 var Credentials$ = [3, n0, _C,
     0,
     [_AKI, _SAK, _ST, _E],
     [0, [() => accessKeySecretType, 0], 0, 4], 4
+];
+var OriginIdentity$ = [3, n0, _OI,
+    0,
+    [_S, _STu, _I, _FPA],
+    [[() => originIdentitySubjectType, 0], [() => originIdentitySubjectTypeType, 0], [() => originIdentityIssuerType, 0], 0]
 ];
 var PolicyDescriptorType$ = [3, n0, _PDT,
     0,
@@ -19180,6 +19337,16 @@ var Tag$ = [3, n0, _Ta,
     [_K, _V],
     [0, 0], 2
 ];
+var TransactionContext$ = [3, n0, _TCr,
+    0,
+    [_IP],
+    [[() => transactionContextIdentityProviderMapType, 0]]
+];
+var TrustedIdentityPropagationContext$ = [3, n0, _TIPC,
+    8,
+    [_OI, _TCr],
+    [[() => OriginIdentity$, 0], [() => TransactionContext$, 0]]
+];
 var policyDescriptorListType = [1, n0, _pDLT,
     0, () => PolicyDescriptorType$
 ];
@@ -19188,6 +19355,12 @@ var ProvidedContextsListType = [1, n0, _PCLT,
 ];
 var tagListType = [1, n0, _tLT,
     0, () => Tag$
+];
+var transactionContextIdentityProviderMapType = [2, n0, _tCIPMT,
+    0, [0,
+        0],
+    [() => transactionContextValueType,
+        0]
 ];
 var AssumeRole$ = [9, n0, _AR,
     0, () => AssumeRoleRequest$, () => AssumeRoleResponse$
@@ -19527,10 +19700,13 @@ exports.IDPCommunicationErrorException = IDPCommunicationErrorException;
 exports.IDPCommunicationErrorException$ = IDPCommunicationErrorException$;
 exports.IDPRejectedClaimException = IDPRejectedClaimException;
 exports.IDPRejectedClaimException$ = IDPRejectedClaimException$;
+exports.InvalidContextAssertionException = InvalidContextAssertionException;
+exports.InvalidContextAssertionException$ = InvalidContextAssertionException$;
 exports.InvalidIdentityTokenException = InvalidIdentityTokenException;
 exports.InvalidIdentityTokenException$ = InvalidIdentityTokenException$;
 exports.MalformedPolicyDocumentException = MalformedPolicyDocumentException;
 exports.MalformedPolicyDocumentException$ = MalformedPolicyDocumentException$;
+exports.OriginIdentity$ = OriginIdentity$;
 exports.PackedPolicyTooLargeException = PackedPolicyTooLargeException;
 exports.PackedPolicyTooLargeException$ = PackedPolicyTooLargeException$;
 exports.PolicyDescriptorType$ = PolicyDescriptorType$;
@@ -19542,6 +19718,8 @@ exports.STSClient = STSClient;
 exports.STSServiceException = STSServiceException;
 exports.STSServiceException$ = STSServiceException$;
 exports.Tag$ = Tag$;
+exports.TransactionContext$ = TransactionContext$;
+exports.TrustedIdentityPropagationContext$ = TrustedIdentityPropagationContext$;
 exports.decorateDefaultCredentialProvider = decorateDefaultCredentialProvider;
 exports.errorTypeRegistries = errorTypeRegistries;
 exports.getDefaultRoleAssumer = getDefaultRoleAssumer;

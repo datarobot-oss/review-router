@@ -25,7 +25,7 @@
     "@actions/github": "^6.0.0",
     "@aws-sdk/client-s3": "^3.1186.0",
     "@lezer/go": "^1.0.2",
-    "@lezer/javascript": "^1.5.7",
+    "@lezer/javascript": "^1.5.8",
     "@lezer/python": "^1.1.21",
     "@slack/web-api": "^8.6.0",
     "ajv": "^8.20.0",

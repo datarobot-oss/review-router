@@ -83,6 +83,12 @@ describe("readTarball", () => {
     expect(readTarball(archive, limits).paths).toEqual(["index.js"]);
   });
 
+  it("reads a file with the type flag of the old tar format", () => {
+    const archive = buildTarball([{ path: "package/index.js", content: "a;", type: "\0" }]);
+
+    expect(readTarball(archive, limits).sources.get("index.js")).toBe("a;");
+  });
+
   it("skips a file over the file limit and names it", () => {
     const archive = buildTarball([
       { path: "package/index.js", content: "x".repeat(11) },

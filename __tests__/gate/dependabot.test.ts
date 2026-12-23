@@ -171,8 +171,17 @@ describe("isPrerelease", () => {
     "1.2.3-alpha.2",
     "2.0.0b1",
     "1.0.0a1",
+    "2.0.0rc1",
+    "2.0.0c1",
     "1.2.3.dev4",
     "1.0.0-next.3",
+    "5.0.0.Alpha1",
+    "7.1.0.beta1",
+    "7.1.0.rc1",
+    "1.0.0.pre1",
+    "1.0.0.snapshot",
+    "1.0.0.canary.2",
+    "1.0.0.next.2",
   ])("treats %s as a prerelease", (version) => expect(isPrerelease(version)).toBe(true));
 
   it.each([
@@ -436,6 +445,17 @@ describe("evaluateDependencies with release facts", () => {
       waitUntil: NOW - 5 * HOUR + 72 * HOUR,
     });
   });
+
+  it.each(["pip", "uv", "npm_and_yarn", "go_modules", "github_actions"])(
+    "waits for a young version from %s",
+    (ecosystem) => {
+      const body = `  defaults:\n    ecosystems: [${ecosystem}]`;
+
+      const result = at({ ecosystem, released: young(5) }, body);
+
+      expect(failed(result)).toContain("under the 3-day minimum");
+    }
+  );
 
   it("passes a version exactly at the minimum age", () => {
     expect(at({ released: young(72) }).ok).toBe(true);

@@ -33,18 +33,28 @@ describe("matchDefinition", () => {
       "  private async fetchAll(owner: string): Promise<void> {",
       { name: "fetchAll", isMethod: true },
     ],
+    ["  public static create(name: string) {", { name: "create", isMethod: true }],
+    ["  protected override close(): void {", { name: "close", isMethod: true }],
+    ["const twice = x => x * 2;", { name: "twice", isMethod: false }],
     ["def refresh_lockfile(path):", { name: "refresh_lockfile", isMethod: false }],
     ["    async def rotate(self, name):", { name: "rotate", isMethod: true }],
   ])("%s", (line, expected) => {
     expect(matchDefinition(line)).toEqual(expected);
   });
 
-  it.each(["  if (ready) {", "  for (const x of xs) {", "x := func() {", "return build(x)"])(
-    "ignores %s",
-    (line) => {
-      expect(matchDefinition(line)).toBeNull();
-    }
-  );
+  it.each([
+    "  if (ready) {",
+    "  for (const x of xs) {",
+    "  while (busy) {",
+    "  switch (kind) {",
+    "  catch (error) {",
+    "  function (x) {",
+    "  constructor(name: string) {",
+    "x := func() {",
+    "return build(x)",
+  ])("ignores %s", (line) => {
+    expect(matchDefinition(line)).toBeNull();
+  });
 });
 
 describe("extractChangedFunctions", () => {
@@ -73,6 +83,35 @@ describe("extractChangedFunctions", () => {
     ]);
   });
 
+  it.each(["build.go", "build.ts", "Build.tsx", "build.js", "Build.jsx", "build.py"])(
+    "reads the functions that %s changes",
+    (file) => {
+      expect(extractChangedFunctions(`+++ b/src/${file}\n+function load() {`)).toEqual([
+        { name: "load", isMethod: false },
+      ]);
+    }
+  );
+
+  it.each([
+    "src/build_test.go",
+    "src/build.test.ts",
+    "src/Build.spec.jsx",
+    "src/build_test.py",
+    "src/test_build.py",
+    "test_build.py",
+    "src/__tests__/build.ts",
+    "__tests__/build.ts",
+  ])("leaves out the test file %s", (file) => {
+    expect(extractChangedFunctions(`+++ b/${file}\n+function load() {`)).toEqual([]);
+  });
+
+  it.each(["func TestReady(t *testing.T) {", "def test_ready():"])(
+    "leaves out the test function %s in a source file",
+    (line) => {
+      expect(extractChangedFunctions(`+++ b/src/checks.py\n+${line}`)).toEqual([]);
+    }
+  );
+
   it("returns nothing for a diff without source changes", () => {
     expect(
       extractChangedFunctions("diff --git a/README.md b/README.md\n+++ b/README.md\n+hello\n")
@@ -97,6 +136,15 @@ describe("findUsages", () => {
       total: 1,
     });
   });
+
+  it.each([".git", "node_modules", "vendor", "dist", "build", "__pycache__"])(
+    "skips the %s folder",
+    (folder) => {
+      const root = tree({ [`${folder}/a.go`]: "func run() {\n\tFoo()\n}\n" });
+
+      expect(findUsages(root, [{ name: "Foo", isMethod: false }]).get("Foo")?.total).toBe(0);
+    }
+  );
 
   it("matches methods only as .name(", () => {
     const root = tree({ "a.go": "func run() {\n\tIsDeployable()\n\tb.IsDeployable()\n}\n" });

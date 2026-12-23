@@ -562,6 +562,48 @@ describe("diffModules code facts", () => {
     expect(result.newNative).toEqual(["lib/a.F", "lib/libm.a", "new.c", "z.S"]);
   });
 
+  it.each([
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".m",
+    ".h",
+    ".hh",
+    ".hpp",
+    ".hxx",
+    ".f",
+    ".F",
+    ".for",
+    ".f90",
+    ".s",
+    ".S",
+    ".sx",
+    ".swig",
+    ".swigcxx",
+    ".syso",
+    ".so",
+    ".a",
+    ".dylib",
+    ".dll",
+  ])("reports a new %s file", (extension) => {
+    const result = diff({ "a.go": PLAIN }, { "a.go": PLAIN, [`x${extension}`]: "x" });
+
+    expect(result.newNative).toEqual([`x${extension}`]);
+  });
+
+  it.each([".syso", ".so", ".a", ".dylib", ".dll"])(
+    "reports a changed %s file as prebuilt",
+    (extension) => {
+      const result = diff(
+        { "a.go": PLAIN, [`x${extension}`]: "a" },
+        { "a.go": PLAIN, [`x${extension}`]: "b" }
+      );
+
+      expect(result.changedPrebuilt).toEqual([`x${extension}`]);
+    }
+  );
+
   it.each(["testdata/x.s", "pkg/testdata/x.s", "_x.s", ".x.s", "pkg/_x.s"])(
     "ignores the native file %s",
     (path) => {

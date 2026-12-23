@@ -8,6 +8,7 @@ describe("baseEnv", () => {
     delete process.env["INPUT_AI-TOKEN"];
     delete process.env["INPUT_GITHUB-TOKEN"];
     expect(env.PATH).toBe(process.env.PATH);
+    expect(env.HOME).toBe(process.env.HOME);
     expect(Object.keys(env).some((k) => k.startsWith("INPUT_"))).toBe(false);
   });
 });

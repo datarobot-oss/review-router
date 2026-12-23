@@ -88,13 +88,14 @@ describe("snapshotNpm", () => {
 });
 
 describe("diffNpm install scripts", () => {
-  it("reports an install script that the new version adds", () => {
-    const result = diff([{}], [{}, { scripts: { postinstall: "node install.js" } }]);
+  it.each(["preinstall", "install", "postinstall"])(
+    "reports a %s script that the new version adds",
+    (name) => {
+      const result = diff([{}], [{}, { scripts: { [name]: "node install.js" } }]);
 
-    expect(result.installScripts).toEqual([
-      { name: "postinstall", command: "node install.js", changed: false },
-    ]);
-  });
+      expect(result.installScripts).toEqual([{ name, command: "node install.js", changed: false }]);
+    }
+  );
 
   it("reports an install script whose command changed", () => {
     const result = diff(

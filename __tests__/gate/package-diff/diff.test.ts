@@ -46,9 +46,14 @@ describe("snapshotWheel startup hooks", () => {
       { path: "top.pth", content: "import pkg\n" },
       { path: "pkg/nested.pth", content: "import pkg\n" },
       { path: "pkg-1.0.data/purelib/data.pth", content: "import pkg\n" },
+      { path: "pkg-1.0.data/platlib/data.pth", content: "import pkg\n" },
     ]);
 
-    expect([...wheel.startupHooks]).toEqual(["top.pth", "pkg-1.0.data/purelib/data.pth"]);
+    expect([...wheel.startupHooks]).toEqual([
+      "top.pth",
+      "pkg-1.0.data/purelib/data.pth",
+      "pkg-1.0.data/platlib/data.pth",
+    ]);
   });
 });
 

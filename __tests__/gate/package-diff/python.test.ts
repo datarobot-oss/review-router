@@ -16,11 +16,13 @@ describe("capabilityOf", () => {
     ["os.system", "process"],
     ["os.execvpe", "process"],
     ["os.posix_spawn", "process"],
+    ["os.spawnvp", "process"],
     ["urllib.request", "network"],
     ["socket", "network"],
     ["ctypes", "native code"],
     ["pickle", "deserialization"],
     ["eval", "dynamic code"],
+    ["compile", "dynamic code"],
     ["__import__", "dynamic code"],
   ])("files %s under %s", (use, capability) => {
     expect(capabilityOf(use)).toBe(capability);

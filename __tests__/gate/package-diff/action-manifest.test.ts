@@ -59,6 +59,15 @@ describe("readManifest", () => {
     });
   });
 
+  it("reads the pre and post entry points of a JavaScript action", () => {
+    const text = node("node24", "  pre: dist/setup.js\n  post: dist/cleanup.js\n");
+
+    expect(readManifest(text).entryPoints).toEqual({
+      pre: "dist/setup.js",
+      post: "dist/cleanup.js",
+    });
+  });
+
   it("reads the nested actions of a composite action", () => {
     expect(readManifest(composite("actions/setup-go@v6", "./inner")).uses).toEqual([
       "actions/setup-go@v6",

@@ -127,6 +127,8 @@ describe("scanScript obfuscation", () => {
     "function _0xabcdef() {}",
     "o._0x1234 = 1",
     "const f = (_0x5e1c) => _0x5e1c",
+    "_0x3f2a()",
+    "f({ _0x3f2a: 1 })",
   ])("flags `%s` as obfuscated", (source) => {
     expect(scanScript(source).obfuscated).toBe(true);
   });

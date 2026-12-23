@@ -234,6 +234,7 @@ describe("compareVersions", () => {
     { a: "v1.9.0", b: "v1.10.0", expected: -1 },
     { a: "v2.0.0", b: "v1.99.99", expected: 1 },
     { a: "v1.2.0", b: "v1.1.99", expected: 1 },
+    { a: "v1.0.10", b: "v1.0.9", expected: 1 },
     { a: "v1.0.0", b: "v1.0.0-rc.1", expected: 1 },
     { a: "v1.0.0-rc.1", b: "v1.0.0", expected: -1 },
     { a: "v1.0.0-rc.2", b: "v1.0.0-rc.1", expected: 1 },

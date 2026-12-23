@@ -121,6 +121,24 @@ describe("addReleaseFacts", () => {
     expect(fetchFn.mock.calls[0][1]).toMatchObject({ redirect: "error" });
   });
 
+  it("counts a verified SLSA provenance record", async () => {
+    const fetchFn = fake({
+      [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.6.0`]: {
+        publishedAt: "2026-11-22T20:19:34Z",
+        slsaProvenances: [
+          { verified: true, sourceRepository: "https://github.com/sigstore/sigstore-python" },
+        ],
+      },
+    });
+
+    const [result] = await addReleaseFacts([dep({ previous: undefined })], { fetchFn });
+
+    expect(result.released).toMatchObject({
+      provenance: true,
+      sourceRepository: "github.com/sigstore/sigstore-python",
+    });
+  });
+
   it("counts only a verified attestation as provenance", async () => {
     const fetchFn = fake({
       [`${DEPS_DEV}/pypi/packages/sigstore/versions/4.6.0`]: {

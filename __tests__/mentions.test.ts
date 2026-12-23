@@ -68,6 +68,10 @@ describe("extractMentions", () => {
     expect(extractMentions(body)).toEqual(["carol"]);
   });
 
+  it("ignores a mention in the middle of inline code", () => {
+    expect(extractMentions("Run `gh pr view @alice --web` first, @bob")).toEqual(["bob"]);
+  });
+
   it("ignores mentions in a fenced block that has an info string", () => {
     expect(extractMentions("```ts\n@alice\n```\n@bob")).toEqual(["bob"]);
   });

@@ -324,6 +324,10 @@ describe("scanGoFile varCalls", () => {
       execFile('func f() {\n\t_ = []string{"x"\nvar _ = exec.Command("sh").Run()\n'),
     ],
     ["an unclosed function", execFile('func f() {\nvar _ = exec.Command("sh").Run()\n')],
+    [
+      "an unclosed function and a line comment with a backtick",
+      execFile('func f() {\n// `\nvar _ = exec.Command("sh").Run()\n'),
+    ],
     ["an unclosed const group", execFile('const (\nvar _ = exec.Command("sh").Run()\n')],
     [
       "an unclosed composite literal, through an alias",

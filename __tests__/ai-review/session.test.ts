@@ -239,6 +239,30 @@ describe("runSession", () => {
     );
   });
 
+  it("checks the resumed run of a salvaged session for cache reads too", async () => {
+    const { runner } = fakeRunner([
+      {
+        subtype: "error_max_turns",
+        is_error: true,
+        num_turns: 15,
+        session_id: "s1",
+        usage: { input_tokens: 9000, cache_read_input_tokens: 300000, output_tokens: 9000 },
+      },
+      {
+        subtype: "success",
+        is_error: false,
+        structured_output: { findings: [] },
+        num_turns: 4,
+        session_id: "s1",
+        usage: { input_tokens: 60000, cache_read_input_tokens: 0, output_tokens: 900 },
+      },
+    ]);
+    await runSession(runner, "claude", proxy, spec);
+    expect(core.warning).toHaveBeenCalledWith(
+      expect.stringContaining("read nothing from the prompt cache over 4 turns")
+    );
+  });
+
   it("doesn't warn about the cache for a single-turn session", async () => {
     const { runner } = fakeRunner([
       {
